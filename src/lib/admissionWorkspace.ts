@@ -6,10 +6,13 @@ import type {
   RegistrationFormField,
 } from "./admission.ts";
 import {
+  applicantStatusLabels,
   getRegistrationWindowState,
   normalizeGroupSettings,
   selectRegistrationForm,
 } from "./admission.ts";
+import { normalizeWhatsAppNumber } from "./contact.ts";
+import { formatWibDateTime, inWibDateRange, validDateKey } from "./dateRange.ts";
 export type AdmissionProgram = {
   id: string;
   code: string;
@@ -103,21 +106,38 @@ export const applicationStatus = (row: ApplicationRow): ApplicantStatus =>
   row.review_status ?? row.applicants.status;
 export const pendingAdmission = (status: ApplicantStatus) =>
   ["submitted", "under_review", "revision_requested"].includes(status);
+
+export function admissionDateRange(start: string, end: string) {
+  const from = validDateKey(start) ? start : "";
+  const to = validDateKey(end) ? end : "";
+  const error =
+    from !== start || to !== end
+      ? "Tanggal filter tidak valid. Pilih ulang tanggalnya."
+      : from && to && from > to
+        ? "Tanggal akhir harus sama dengan atau setelah tanggal awal."
+        : "";
+  return { from, to, error };
+}
 export function filterApplications(
   rows: ApplicationRow[],
   program: string,
   status: string,
   query: string,
+  dates = admissionDateRange("", ""),
 ) {
+  if (dates.error) return [];
   const search = query.trim().toLocaleLowerCase("id-ID");
+  const phoneSearch = /^[+\d\s().-]+$/.test(search) ? normalizeWhatsAppNumber(search) : null;
   return rows.filter(
     (row) =>
       (program === "all" || row.program_id === program) &&
+      inWibDateRange(row.created_at, dates.from, dates.to) &&
       (status === "all" ||
         (status === "pending"
           ? pendingAdmission(applicationStatus(row))
           : applicationStatus(row) === status)) &&
       (!search ||
+        (phoneSearch && normalizeWhatsAppNumber(row.applicants.phone)?.includes(phoneSearch)) ||
         [
           row.applicants.full_name,
           row.applicants.email,
@@ -129,6 +149,20 @@ export function filterApplications(
           .toLocaleLowerCase("id-ID")
           .includes(search)),
   );
+}
+
+export function admissionCsvRows(rows: ApplicationRow[]) {
+  return [
+    ["Nama", "Email", "WhatsApp", "Program", "Status", "Masuk ke program (WIB)"],
+    ...rows.map((row) => [
+      row.applicants.full_name,
+      row.applicants.email,
+      row.applicants.phone,
+      row.programs?.name ?? "",
+      applicantStatusLabels[applicationStatus(row)],
+      formatWibDateTime(row.created_at),
+    ]),
+  ];
 }
 export function summarizeApplications(rows: ApplicationRow[]) {
   return {
@@ -329,6 +363,7 @@ export function confirmedAdmissionResult(
     enrollment_id?: string;
     enrollment_action?: string;
     account_linked?: boolean;
+    review_updated_at?: string;
   };
   if (!value?.choice_id || !value.status)
     throw new Error(

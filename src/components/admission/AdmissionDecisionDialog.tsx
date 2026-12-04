@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock3, RotateCcw, XCircle } from "lucide-react";
+import { Link } from "react-router-dom";
+import { CheckCircle2, Clock3, ExternalLink, RotateCcw, XCircle } from "lucide-react";
 import { Dialog } from "../ui/dialog";
 import { WizardSteps } from "../ui/wizard-steps";
 import { Button } from "../ui/button";
@@ -14,29 +15,34 @@ import {
   type ApplicationRow,
 } from "../../lib/admissionWorkspace";
 import type { Batch, ClassGroup, Halaqah } from "../../lib/enrollment";
+import { programSectionPath } from "../../lib/programWorkspace";
 import { supabase } from "../../lib/supabase";
 const actions = [
   {
     value: "under_review",
     label: "Mulai review",
+    description: "Tandai pendaftaran sedang diperiksa.",
     icon: Clock3,
     tone: "violet",
   },
   {
     value: "revision_requested",
     label: "Perlu revisi",
+    description: "Catat data yang perlu diperbaiki dan hubungi pendaftar.",
     icon: RotateCcw,
     tone: "amber",
   },
   {
     value: "accepted",
     label: "Terima & daftarkan",
+    description: "Hubungkan pendaftar dengan profil peserta dan program.",
     icon: CheckCircle2,
     tone: "emerald",
   },
   {
     value: "rejected",
     label: "Tolak pendaftaran",
+    description: "Tutup pengajuan dengan catatan internal.",
     icon: XCircle,
     tone: "rose",
   },
@@ -44,11 +50,13 @@ const actions = [
 export function AdmissionDecisionDialog({
   row,
   initialNotes,
+  basePath,
   onClose,
   onSaved,
 }: {
   row: ApplicationRow;
   initialNotes: string;
+  basePath: string;
   onClose: () => void;
   onSaved: (
     result: ReturnType<typeof confirmedAdmissionResult>,
@@ -56,8 +64,9 @@ export function AdmissionDecisionDialog({
     savedNotes: string,
   ) => void;
 }) {
+  const previous = applicationStatus(row);
   const [step, setStep] = useState(0);
-  const [action, setAction] = useState<ApplicantStatus>("under_review");
+  const [action, setAction] = useState<ApplicantStatus | "">(previous === "under_review" ? "" : "under_review");
   const [notes, setNotes] = useState(initialNotes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -126,13 +135,16 @@ export function AdmissionDecisionDialog({
     })();
     return () => controller.abort();
   }, [withPlacement, row.program_id, retry]);
-  const previous = applicationStatus(row);
   const canAccept =
     ["submitted", "under_review", "revision_requested"].includes(previous) &&
     row.programs?.status === "active";
+  const availableClasses = groups.classes.filter((group) => (group.batch_id ?? "") === placement.batch);
+  const availableHalaqahs = groups.halaqahs.filter((group) => group.class_id === placement.classId);
+  const requiresNotes = action === "revision_requested" || action === "rejected";
   function next() {
     setError("");
-    if (["revision_requested", "rejected"].includes(action) && !notes.trim()) {
+    if (!action) return;
+    if (requiresNotes && !notes.trim()) {
       setError("Catatan keputusan wajib diisi.");
       return;
     }
@@ -140,13 +152,14 @@ export function AdmissionDecisionDialog({
     setStep((value) => value + 1);
   }
   async function save() {
+    if (!action) return;
     setError("");
     setBusy(true);
     try {
       const common = {
         p_choice_id: row.id,
         p_notes: notes,
-        p_expected_status: previous,
+        p_expected_status: row.review_status ?? null,
         p_expected_updated_at: row.review_updated_at ?? null,
       };
       const { data, error } = await (accepting
@@ -164,12 +177,11 @@ export function AdmissionDecisionDialog({
       const result = confirmedAdmissionResult(data, accepting);
       if (result.choice_id !== row.id || result.status !== action)
         throw new Error("Server belum mengonfirmasi keputusan yang dipilih.");
-      const linked = (data as { account_linked?: boolean }).account_linked;
       onSaved(
         result,
         accepting
-          ? `Pendaftaran diterima. ${result.enrollment_action === "unchanged" ? "Enrollment lama dan penempatannya dipertahankan." : "Peserta terdaftar di program."}${linked === false ? " Profil peserta belum terhubung ke akun login." : ""}`
-          : `Keputusan tersimpan: ${applicantStatusLabels[action]}.`,
+          ? (result.enrollment_action === "unchanged" ? "Pendaftaran diterima. Peserta sudah terdaftar di program." : "Pendaftaran diterima dan peserta terdaftar di program.")
+          : `Keputusan tersimpan. Status pendaftaran ${applicantStatusLabels[action].toLocaleLowerCase("id-ID")}.`,
         notes,
       );
     } catch (error) {
@@ -203,7 +215,7 @@ export function AdmissionDecisionDialog({
               role="radiogroup"
               aria-label="Keputusan pendaftaran"
             >
-              {actions.map((item) => (
+              {actions.filter((item) => item.value !== previous).map((item) => (
                 <label
                   className={`admission-decision-option admission-tone-${item.tone}`}
                   key={item.value}
@@ -219,21 +231,25 @@ export function AdmissionDecisionDialog({
                     }
                     onChange={() => setAction(item.value)}
                   />
-                  <item.icon size={20} />
-                  <span>{item.label}</span>
+                  <item.icon size={20} aria-hidden="true" />
+                  <span>
+                    <strong>{item.value === "under_review" && previous !== "submitted" ? "Lanjutkan review" : item.label}</strong>
+                    <small>{item.description}</small>
+                  </span>
                 </label>
               ))}
             </div>
             {row.programs?.status !== "active" && (
-              <p className="program-notice">
-                Program belum aktif. Aktifkan program sebelum menerima peserta.
-              </p>
+              <div className="program-notice">
+                <p>Aktifkan program sebelum menerima peserta.</p>
+                <Link to={programSectionPath(basePath, row.program_id, "detail-program")} target="_blank" rel="noopener noreferrer">
+                  Buka program di tab baru
+                </Link>
+              </div>
             )}
             <label className="grid gap-2 text-sm font-medium">
               Catatan keputusan{" "}
-              {["rejected", "revision_requested"].includes(action)
-                ? "(wajib)"
-                : "(opsional)"}
+              {requiresNotes ? "(wajib)" : "(opsional)"}
               <textarea
                 className="field-control min-h-24"
                 maxLength={4000}
@@ -243,8 +259,7 @@ export function AdmissionDecisionDialog({
               />
             </label>
             <p className="text-xs text-muted-foreground">
-              Perubahan status dapat dilihat melalui Cek Status. Catatan tetap
-              internal.
+              Pendaftar dapat melihat status pengajuan. Catatan hanya terlihat oleh pengelola.
             </p>
           </div>
         )}
@@ -254,24 +269,25 @@ export function AdmissionDecisionDialog({
               <p role="status">Memuat pilihan kelas…</p>
             ) : placementError ? (
               <div className="program-error" role="alert">
-                {placementError}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setRetry((value) => value + 1)}
-                >
-                  Coba lagi
-                </Button>
+                <p>{placementError}</p>
+                <div className="admission-detail-actions mt-2">
+                  <Button variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>Coba lagi</Button>
+                  <Button variant="outline" size="sm" onClick={() => {
+                    setPlacement({ batch: "", classId: "", halaqah: "" });
+                    setStep(2);
+                  }}>Tentukan penempatan nanti</Button>
+                </div>
               </div>
             ) : (
               <>
                 <p className="text-sm text-muted-foreground">
-                  Penempatan opsional untuk enrollment baru.
+                  Penempatan bisa dilengkapi dari profil peserta setelah penerimaan.
                 </p>
                 <label className="grid gap-2 text-sm font-medium">
                   Angkatan
                   <select
                     className="field-control"
+                    disabled={!groups.batches.length}
                     value={placement.batch}
                     onChange={(event) =>
                       setPlacement({
@@ -281,7 +297,7 @@ export function AdmissionDecisionDialog({
                       })
                     }
                   >
-                    <option value="">Tentukan nanti</option>
+                    <option value="">{groups.batches.length ? "Tentukan nanti" : "Belum ada angkatan aktif"}</option>
                     {groups.batches.map((group) => (
                       <option key={group.id} value={group.id}>
                         {group.name}
@@ -293,6 +309,7 @@ export function AdmissionDecisionDialog({
                   Kelas
                   <select
                     className="field-control"
+                    disabled={!availableClasses.length}
                     value={placement.classId}
                     onChange={(event) =>
                       setPlacement((current) => ({
@@ -302,12 +319,8 @@ export function AdmissionDecisionDialog({
                       }))
                     }
                   >
-                    <option value="">Tentukan nanti</option>
-                    {groups.classes
-                      .filter(
-                        (group) => (group.batch_id ?? "") === placement.batch,
-                      )
-                      .map((group) => (
+                    <option value="">{availableClasses.length ? "Tentukan nanti" : placement.batch ? "Belum ada kelas aktif" : "Pilih angkatan atau tentukan nanti"}</option>
+                    {availableClasses.map((group) => (
                         <option key={group.id} value={group.id}>
                           {group.name}
                         </option>
@@ -318,7 +331,7 @@ export function AdmissionDecisionDialog({
                   Halaqah
                   <select
                     className="field-control"
-                    disabled={!placement.classId}
+                    disabled={!availableHalaqahs.length}
                     value={placement.halaqah}
                     onChange={(event) =>
                       setPlacement((current) => ({
@@ -327,16 +340,21 @@ export function AdmissionDecisionDialog({
                       }))
                     }
                   >
-                    <option value="">Tanpa halaqah</option>
-                    {groups.halaqahs
-                      .filter((group) => group.class_id === placement.classId)
-                      .map((group) => (
+                    <option value="">{placement.classId && !availableHalaqahs.length ? "Belum ada halaqah aktif" : "Tanpa halaqah"}</option>
+                    {availableHalaqahs.map((group) => (
                         <option key={group.id} value={group.id}>
                           {group.name}
                         </option>
                       ))}
                   </select>
                 </label>
+                {!groups.classes.length && (
+                  <Button asChild size="sm" variant="outline">
+                    <Link to={programSectionPath(basePath, row.program_id, "angkatan-kelas")} target="_blank" rel="noopener noreferrer">
+                      Kelola kelas di tab baru <ExternalLink size={14} />
+                    </Link>
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -347,7 +365,7 @@ export function AdmissionDecisionDialog({
             <dl>
               <div>
                 <dt>Keputusan</dt>
-                <dd>{applicantStatusLabels[action]}</dd>
+                <dd>{action && applicantStatusLabels[action]}</dd>
               </div>
               {withPlacement && (
                 <>
@@ -384,8 +402,7 @@ export function AdmissionDecisionDialog({
             </dl>
             {accepting && (
               <p className="program-notice mt-3">
-                Enrollment yang sudah ada tetap mempertahankan status, kelas,
-                dan progresnya.
+                Penempatan ini berlaku untuk pendaftaran baru ke program.
               </p>
             )}
           </section>
@@ -398,9 +415,7 @@ export function AdmissionDecisionDialog({
             {step ? "Kembali" : "Batal"}
           </Button>
           <Button
-            disabled={
-              withPlacement && step === 1 && (loading || !!placementError)
-            }
+            disabled={!action || (withPlacement && step === 1 && (loading || !!placementError))}
             onClick={() => (step === steps.length - 1 ? void save() : next())}
           >
             {busy

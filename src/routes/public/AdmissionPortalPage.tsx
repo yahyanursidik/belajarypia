@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useLocation, useParams, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   Upload,
@@ -21,13 +21,18 @@ import {
 } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import {
+  applicantStatusLabels,
   getRegistrationWindowState,
   isRegistrationOpen,
   normalizeGroupSettings,
   selectRegistrationForm,
+  type ApplicantStatus,
+  type RegistrationForm,
+  type RegistrationFormField,
 } from "../../lib/admission";
-import { formatWibDateTime } from "../../lib/dateRange";
+import { formatWibDateTime, wibDateKey } from "../../lib/dateRange";
 import { validHttpLink } from "../../lib/admissionWorkspace";
+import type { Program } from "../../lib/organization";
 import { supabase } from "../../lib/supabase";
 import { useAuthSession } from "../../app/providers/authSessionContext";
 
@@ -43,6 +48,14 @@ const allowedAdmissionExtensions = [
 ];
 const allowedAdmissionAccept = ".pdf,.docx,.xlsx,.pptx,.jpg,.jpeg,.png,.webp";
 const maxAdmissionFileSize = 10 * 1024 * 1024;
+const emptyStandardData = {
+  full_name: "",
+  email: "",
+  phone: "",
+  city: "",
+  gender: "",
+  birth_date: "",
+};
 
 function getFileValidationError(file: File) {
   if (file.type.startsWith("audio/") || file.type.startsWith("video/"))
@@ -131,13 +144,21 @@ function FormSkeleton() {
 
 export function AdmissionPortalPage() {
   const { programId } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const { session } = useAuthSession();
+  const userId = session?.user?.id;
+  const userEmail = session?.user?.email;
+  const isLearnerPortal = location.pathname.startsWith("/learner");
+  const statusPath = isLearnerPortal ? "/learner/cek-status" : "/cek-status";
+  const catalogPath = isLearnerPortal ? "/learner" : "/katalog";
 
-  const [program, setProgram] = useState<any>(null);
-  const [formConfig, setFormConfig] = useState<any>(null);
-  const [fields, setFields] = useState<any[]>([]);
+  const [program, setProgram] = useState<Program | null>(null);
+  const [formConfig, setFormConfig] = useState<RegistrationForm | null>(null);
+  const [fields, setFields] = useState<RegistrationFormField[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reload, setReload] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -152,84 +173,59 @@ export function AdmissionPortalPage() {
   const [alreadyEnrolled, setAlreadyEnrolled] = useState(false);
   const [enrollmentStatus, setEnrollmentStatus] = useState("");
   const [alreadyApplied, setAlreadyApplied] = useState(false);
-  const [existingAppStatus, setExistingAppStatus] = useState("");
+  const [existingAppStatus, setExistingAppStatus] = useState<ApplicantStatus | "">("");
 
   // File states
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [dragActive, setDragActive] = useState<Record<string, boolean>>({});
 
   // Standard fields
-  const [standardData, setStandardData] = useState({
-    full_name: "",
-    email: "",
-    phone: "",
-    city: "",
-    gender: "",
-    birth_date: "",
-  });
+  const [standardData, setStandardData] = useState(emptyStandardData);
 
   // Custom fields answers
   const [customAnswers, setCustomAnswers] = useState<Record<string, any>>({});
 
   useEffect(() => {
-    if (programId) loadData();
-  }, [programId, session?.user?.id]);
-
-  const loadData = async () => {
-    setIsLoading(true);
-    setAlreadyEnrolled(false);
-    setAlreadyApplied(false);
-    setErrorMsg(null);
-    setFormConfig(null);
-    setFields([]);
-
-    // Fetch program
-    const { data: pData, error: programError } = await supabase
-      .from("programs")
-      .select("*")
-      .eq("id", programId)
-      .single();
-    if (pData) setProgram(pData);
-
-    // Fetch active form
-    const { data: formRows, error: formError } = await supabase
-      .from("registration_forms")
-      .select("*")
-      .eq("status", "active")
-      .or(`program_id.eq.${programId},program_id.is.null`)
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false });
-
-    const fData = programId
-      ? selectRegistrationForm(formRows ?? [], programId)
-      : null;
-
-    if (fData) {
-      setFormConfig(fData);
-      const { data: fieldsData } = await supabase
-        .from("registration_form_fields")
-        .select("*")
-        .eq("form_id", fData.id)
-        .order("order_no");
-      if (fieldsData) setFields(fieldsData);
-    }
-
-    if (programError || !pData) {
-      setErrorMsg(
-        "Program tidak dapat dimuat. Silakan kembali ke katalog dan coba lagi.",
-      );
-    } else if (formError) {
-      setErrorMsg(
-        "Formulir pendaftaran tidak dapat dimuat. Silakan muat ulang halaman.",
-      );
-    }
-
-    // Fetch user details if session exists
-    const sessionResponse = await supabase.auth.getSession();
-    const currentSession = sessionResponse.data.session;
-
-    if (currentSession?.user?.id) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      setIsLoading(true);
+      setLoadError("");
+      setErrorMsg(null);
+      setAlreadyEnrolled(false);
+      setAlreadyApplied(false);
+      setIsSuccess(false);
+      setSubmittedApplicantId(null);
+      setAssignedGroup(null);
+      setGroupLinkError(null);
+      setStandardData({ ...emptyStandardData, email: userEmail ?? "" });
+      setFileErrors({});
+      setDragActive({});
+      setCustomAnswers({});
       try {
+        const [programResult, formResult] = await Promise.all([
+          supabase.from("programs").select("*").eq("id", programId).abortSignal(signal).maybeSingle(),
+          supabase.from("registration_forms").select("*").eq("status", "active")
+            .or(`program_id.eq.${programId},program_id.is.null`).abortSignal(signal),
+        ]);
+        if (signal.aborted) return;
+        if (programResult.error || formResult.error) throw new Error("Formulir pendaftaran belum dapat dimuat.");
+        const nextProgram = programResult.data;
+        const nextForm = programId && nextProgram?.status === "active"
+          ? selectRegistrationForm(formResult.data ?? [], programId)
+          : null;
+        setProgram(nextProgram);
+        setFormConfig(nextForm);
+        setFields([]);
+        if (nextForm && isRegistrationOpen(nextForm)) {
+          const { data, error } = await supabase.from("registration_form_fields").select("*")
+            .eq("form_id", nextForm.id).order("order_no").abortSignal(signal);
+          if (signal.aborted) return;
+          if (error) throw new Error("Pertanyaan formulir belum dapat dimuat.");
+          setFields(data ?? []);
+        }
+        if (!userId || !nextProgram) return;
+
         const { data: profileData } = await supabase
           .from("profiles")
           .select(
@@ -245,63 +241,50 @@ export function AdmissionPortalPage() {
             )
           `,
           )
-          .eq("id", currentSession.user.id)
+          .eq("id", userId)
+          .abortSignal(signal)
           .maybeSingle();
 
-        if (profileData) {
-          const participantObj = Array.isArray(profileData.participant)
-            ? profileData.participant[0]
-            : profileData.participant;
-
-          setStandardData({
-            full_name: profileData.full_name || "",
-            email: profileData.email || currentSession.user.email || "",
-            phone: profileData.phone || "",
-            city: participantObj?.city || "",
-            gender: participantObj?.gender || "",
-            birth_date: participantObj?.birth_date || "",
-          });
-
-          // Check enrollment and application status securely using RPC (bypasses direct table RLS restrictions)
-          const userEmail = profileData.email || currentSession.user.email;
-          const { data: regCheck, error: checkError } = await supabase.rpc(
-            "check_user_program_registration",
-            {
-              p_user_id: currentSession.user.id,
-              p_email: userEmail || null,
-              p_program_id: programId,
-            },
-          );
-
-          if (checkError) {
-            console.error(
-              "Error executing check_user_program_registration RPC:",
-              checkError,
-            );
-          } else if (regCheck && regCheck.length > 0) {
-            const result = regCheck[0];
-            if (result.already_enrolled) {
-              setAlreadyEnrolled(true);
-              setEnrollmentStatus(result.enrollment_status);
-            } else if (result.already_applied) {
-              setAlreadyApplied(true);
-              setExistingAppStatus(result.application_status);
-            }
-          }
+        if (signal.aborted) return;
+        const participant = Array.isArray(profileData?.participant) ? profileData.participant[0] : profileData?.participant;
+        const email = profileData?.email || userEmail || "";
+        setStandardData({
+          full_name: profileData?.full_name || "",
+          email,
+          phone: profileData?.phone || "",
+          city: participant?.city || "",
+          gender: participant?.gender || "",
+          birth_date: participant?.birth_date || "",
+        });
+        const { data: regCheck } = await supabase.rpc("check_user_program_registration", {
+          p_user_id: userId,
+          p_email: email || null,
+          p_program_id: programId,
+        }).abortSignal(signal);
+        if (signal.aborted) return;
+        const result = regCheck?.[0];
+        if (result?.already_enrolled) {
+          setAlreadyEnrolled(true);
+          setEnrollmentStatus(result.enrollment_status);
+        } else if (result?.already_applied) {
+          setAlreadyApplied(true);
+          setExistingAppStatus(result.application_status);
         }
-      } catch (err) {
-        console.error("Error fetching user data in loadData:", err);
+      } catch (problem) {
+        if (!signal.aborted) setLoadError(problem instanceof Error ? problem.message : "Formulir pendaftaran belum dapat dimuat.");
+      } finally {
+        if (!signal.aborted) setIsLoading(false);
       }
-    }
-
-    setIsLoading(false);
-  };
+    })();
+    return () => controller.abort();
+  }, [programId, userId, userEmail, reload]);
 
   const handleFileChange = (
     e: React.ChangeEvent<HTMLInputElement>,
     fieldKey: string,
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
     const validationError = getFileValidationError(file);
@@ -369,7 +352,7 @@ export function AdmissionPortalPage() {
     e.preventDefault();
     if (isSubmitting) return;
 
-    if (!isRegistrationOpen(formConfig)) {
+    if (!formConfig || loadError || !isRegistrationOpen(formConfig)) {
       setErrorMsg("Pendaftaran belum dibuka atau sudah ditutup.");
       return;
     }
@@ -490,9 +473,22 @@ export function AdmissionPortalPage() {
     }
   };
 
-  const isLearnerPortal = window.location.pathname.startsWith("/learner");
-
   if (isLoading) return <FormSkeleton />;
+
+  if (loadError) return (
+    <div className="min-h-[45vh] flex items-center justify-center p-4">
+      <Card className="max-w-lg text-center">
+        <CardContent className="space-y-4 p-6">
+          <h1 className="text-xl font-bold">Formulir belum tersedia</h1>
+          <p role="alert" className="text-sm text-muted-foreground">{loadError}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" asChild><Link to={catalogPath}>Kembali ke katalog</Link></Button>
+            <Button onClick={() => setReload((value) => value + 1)}>Coba lagi</Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
 
   if (!program || !formConfig)
     return (
@@ -501,18 +497,15 @@ export function AdmissionPortalPage() {
           <CardContent className="pt-10 pb-10">
             <AlertCircle className="h-16 w-16 text-slate-300 mx-auto mb-4" />
             <h2 className="text-xl font-bold text-slate-800 mb-2">
-              Pendaftaran Ditutup
+              Formulir belum tersedia
             </h2>
             <p className="text-slate-500 mb-6">
-              Mohon maaf, program yang Anda tuju belum mengaktifkan pendaftaran
-              atau form tidak ditemukan.
+              Program ini belum memiliki formulir pendaftaran yang dapat diisi.
             </p>
-            <Button
-              onClick={() => navigate(isLearnerPortal ? "/learner" : "/")}
-              variant="outline"
-            >
-              Kembali ke Beranda
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="outline" asChild><Link to={catalogPath}>Kembali ke katalog</Link></Button>
+              <Button asChild><Link to={statusPath}>Cek status pendaftaran</Link></Button>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -520,7 +513,7 @@ export function AdmissionPortalPage() {
 
   const registrationState = getRegistrationWindowState(formConfig);
 
-  if (registrationState !== "open") {
+  if (registrationState !== "open" && !alreadyEnrolled && !alreadyApplied) {
     const isUpcoming = registrationState === "upcoming";
 
     return (
@@ -538,12 +531,10 @@ export function AdmissionPortalPage() {
                 ? `Pendaftaran program ini akan dibuka pada ${formatWibDateTime(formConfig.registration_open_at)} WIB.`
                 : `Periode pendaftaran program ini berakhir pada ${formatWibDateTime(formConfig.registration_close_at)} WIB.`}
             </p>
-            <Button
-              onClick={() => navigate(isLearnerPortal ? "/learner" : "/")}
-              variant="outline"
-            >
-              Kembali ke Beranda
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="outline" asChild><Link to={catalogPath}>Kembali ke katalog</Link></Button>
+              <Button asChild><Link to={statusPath}>Cek status pendaftaran</Link></Button>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -649,20 +640,11 @@ export function AdmissionPortalPage() {
     <div className="min-h-screen bg-slate-50 py-12 px-4 sm:px-6 lg:px-8">
       <div className="max-w-2xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
         {/* Back Navigation Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200/80">
-          <Button
-            onClick={() => navigate(isLearnerPortal ? "/learner" : "/")}
-            variant="ghost"
-            size="sm"
-            className="text-slate-600 hover:text-slate-900 transition-colors font-medium flex items-center gap-1.5"
-          >
-            <ChevronLeft className="h-4 w-4" /> Kembali
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
+          <Button variant="ghost" className="min-h-11" asChild>
+            <Link to={isLearnerPortal ? "/learner" : `/katalog/${program.id}`}><ChevronLeft className="h-4 w-4" />{isLearnerPortal ? "Kembali" : "Detail program"}</Link>
           </Button>
-          {session && (
-            <span className="text-xs text-primary font-semibold uppercase tracking-wider bg-primary/10 px-2.5 py-1 rounded">
-              Portal Peserta
-            </span>
-          )}
+          {!alreadyApplied && <Button variant="outline" className="min-h-11" asChild><Link to={statusPath}>Cek status pendaftaran</Link></Button>}
         </div>
 
         <div className="text-center">
@@ -713,25 +695,21 @@ export function AdmissionPortalPage() {
               </div>
               <div className="space-y-2">
                 <h3 className="text-xl font-bold text-slate-800">
-                  Pendaftaran Sedang Ditinjau
+                  {existingAppStatus ? applicantStatusLabels[existingAppStatus] : "Status pendaftaran"}
                 </h3>
                 <p className="text-slate-500 text-sm max-w-md mx-auto leading-relaxed">
-                  Anda sudah mengirimkan formulir pendaftaran untuk program ini.
-                  Pendaftaran Anda saat ini berstatus{" "}
-                  <strong>{existingAppStatus}</strong>.
+                  {existingAppStatus === "revision_requested"
+                    ? "Periksa WhatsApp atau email yang digunakan saat mendaftar untuk petunjuk perbaikan dari pengelola."
+                    : "Pendaftaran Anda sudah tercatat untuk program ini."}
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row justify-center gap-3 pt-2">
                 <Button
-                  onClick={() =>
-                    navigate(
-                      isLearnerPortal ? "/learner/cek-status" : "/cek-status",
-                    )
-                  }
                   variant="outline"
                   className="border-primary/20 text-primary hover:bg-primary/5"
+                  asChild
                 >
-                  Cek Status Pendaftaran
+                  <Link to={statusPath}>Cek status pendaftaran</Link>
                 </Button>
                 <Button
                   onClick={() => navigate(isLearnerPortal ? "/learner" : "/")}
@@ -747,7 +725,7 @@ export function AdmissionPortalPage() {
           <Card className="shadow-xl border-slate-200 overflow-hidden">
             <div className="h-2 bg-gradient-to-r from-primary via-purple-500 to-pink-500"></div>
 
-            <CardHeader className="bg-white border-b border-slate-100 px-8 py-6">
+            <CardHeader className="bg-white border-b border-slate-100 px-5 py-5 sm:px-8 sm:py-6">
               <CardDescription className="text-base text-slate-600 leading-relaxed whitespace-pre-wrap">
                 {formConfig.description ||
                   "Silakan lengkapi formulir di bawah ini dengan data yang sebenar-benarnya."}
@@ -755,9 +733,9 @@ export function AdmissionPortalPage() {
             </CardHeader>
 
             <CardContent className="p-0">
-              <form onSubmit={handleSubmit} className="p-8 space-y-8">
+              <form onSubmit={handleSubmit} className="p-5 sm:p-8 space-y-8">
                 {errorMsg && (
-                  <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm font-medium flex gap-3 items-start animate-in shake">
+                  <div role="alert" className="p-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm font-medium flex gap-3 items-start">
                     <AlertCircle className="h-5 w-5 shrink-0" />
                     <p>{errorMsg}</p>
                   </div>
@@ -841,11 +819,12 @@ export function AdmissionPortalPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                     <div className="sm:col-span-2">
-                      <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="application-name" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         Nama Lengkap Sesuai KTP{" "}
                         <span className="text-rose-500">*</span>
                       </label>
                       <Input
+                        id="application-name"
                         required
                         autoComplete="name"
                         placeholder="Misal: Ahmad Fulan"
@@ -859,10 +838,11 @@ export function AdmissionPortalPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="application-email" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         Email Aktif <span className="text-rose-500">*</span>
                       </label>
                       <Input
+                        id="application-email"
                         required
                         type="email"
                         autoComplete="email"
@@ -892,10 +872,12 @@ export function AdmissionPortalPage() {
                       )}
                     </div>
                     <div>
-                      <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="application-whatsapp" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         No. WhatsApp <span className="text-rose-500">*</span>
                       </label>
                       <Input
+                        id="application-whatsapp"
+                        aria-describedby="application-whatsapp-note"
                         required
                         type="tel"
                         inputMode="tel"
@@ -916,18 +898,16 @@ export function AdmissionPortalPage() {
                           })
                         }
                       />
-                      <p className="mt-1.5 text-xs text-slate-500">
-                        Bisa diubah. Nomor disimpan saat tombol Kirim
-                        Pendaftaran ditekan.
-                      </p>
+                      <p id="application-whatsapp-note" className="mt-1.5 text-xs text-slate-500">Gunakan nomor yang dapat dihubungi pengelola.</p>
                     </div>
                     <div>
-                      <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="application-gender" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         Jenis Kelamin <span className="text-rose-500">*</span>
                       </label>
                       <select
+                        id="application-gender"
                         required
-                        className="w-full h-10 rounded-md border border-slate-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                        className="field-control min-h-11 text-base sm:text-sm"
                         value={standardData.gender}
                         onChange={(e) =>
                           setStandardData({
@@ -944,11 +924,13 @@ export function AdmissionPortalPage() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="application-birth" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         Tanggal Lahir
                       </label>
                       <Input
+                        id="application-birth"
                         type="date"
+                        max={wibDateKey(new Date().toISOString())}
                         value={standardData.birth_date}
                         onChange={(e) =>
                           setStandardData({
@@ -959,10 +941,11 @@ export function AdmissionPortalPage() {
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="application-city" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         Kota Domisili
                       </label>
                       <Input
+                        id="application-city"
                         placeholder="Misal: Jakarta Selatan"
                         value={standardData.city}
                         onChange={(e) =>
@@ -988,7 +971,7 @@ export function AdmissionPortalPage() {
                           key={field.id}
                           className="animate-in fade-in duration-300"
                         >
-                          <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                          <label htmlFor={`application-field-${field.id}`} className="block text-sm font-semibold text-slate-700 mb-1.5">
                             {field.label}{" "}
                             {field.is_required && (
                               <span className="text-rose-500">*</span>
@@ -999,6 +982,7 @@ export function AdmissionPortalPage() {
                             field.field_type,
                           ) && (
                             <Input
+                              id={`application-field-${field.id}`}
                               required={field.is_required}
                               type={
                                 field.field_type === "email"
@@ -1022,8 +1006,9 @@ export function AdmissionPortalPage() {
 
                           {field.field_type === "textarea" && (
                             <textarea
+                              id={`application-field-${field.id}`}
                               required={field.is_required}
-                              className="w-full min-h-[100px] p-3 rounded-md border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary text-sm"
+                              className="field-control min-h-[100px] text-base sm:text-sm"
                               value={customAnswers[field.field_key] || ""}
                               onChange={(e) =>
                                 setCustomAnswers({
@@ -1036,8 +1021,9 @@ export function AdmissionPortalPage() {
 
                           {field.field_type === "select" && (
                             <select
+                              id={`application-field-${field.id}`}
                               required={field.is_required}
-                              className="w-full h-10 rounded-md border border-slate-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                              className="field-control min-h-11 text-base sm:text-sm"
                               value={customAnswers[field.field_key] || ""}
                               onChange={(e) =>
                                 setCustomAnswers({
@@ -1046,8 +1032,8 @@ export function AdmissionPortalPage() {
                                 })
                               }
                             >
-                              <option value="" disabled>
-                                -- Pilih --
+                              <option value="" disabled={field.is_required}>
+                                {field.is_required ? "Pilih jawaban" : "Kosongkan jawaban"}
                               </option>
                               {(field.options_json || []).map((opt: string) => (
                                 <option key={opt} value={opt}>
@@ -1060,7 +1046,7 @@ export function AdmissionPortalPage() {
                           {field.field_type === "file" && (
                             <div className="space-y-1.5">
                               <div
-                                className={`border-2 border-dashed rounded-xl p-6 transition-all text-center relative ${
+                                className={`border-2 border-dashed rounded-xl p-5 transition-all text-center relative focus-within:ring-2 focus-within:ring-primary ${
                                   dragActive[field.field_key]
                                     ? "border-primary bg-primary/5"
                                     : customAnswers[field.field_key]
@@ -1076,6 +1062,7 @@ export function AdmissionPortalPage() {
                                 onDrop={(e) => handleDrop(e, field.field_key)}
                               >
                                 <input
+                                  id={`application-field-${field.id}`}
                                   type="file"
                                   accept={allowedAdmissionAccept}
                                   required={
@@ -1083,6 +1070,8 @@ export function AdmissionPortalPage() {
                                     !customAnswers[field.field_key]
                                   }
                                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                  aria-invalid={!!fileErrors[field.field_key]}
+                                  aria-describedby={fileErrors[field.field_key] ? `application-field-error-${field.id}` : undefined}
                                   onChange={(e) =>
                                     handleFileChange(e, field.field_key)
                                   }
@@ -1138,7 +1127,7 @@ export function AdmissionPortalPage() {
                               )}
 
                               {fileErrors[field.field_key] && (
-                                <p className="text-xs font-semibold text-rose-600 mt-1 flex items-center gap-1 animate-in slide-in-from-top-1">
+                                <p id={`application-field-error-${field.id}`} role="alert" className="text-xs font-semibold text-rose-600 mt-1 flex items-center gap-1">
                                   <AlertCircle className="h-3 w-3 shrink-0" />{" "}
                                   {fileErrors[field.field_key]}
                                 </p>

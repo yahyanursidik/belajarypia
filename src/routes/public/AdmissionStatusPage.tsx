@@ -1,100 +1,98 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Search, Activity, User, BookOpen, AlertCircle, ChevronLeft, Loader2, Clock, CheckCircle, XCircle } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { supabase } from "../../lib/supabase";
-import { applicantStatusLabels } from "../../lib/admission";
+import { applicantStatusLabels, type ApplicantStatus } from "../../lib/admission";
 import { useAuthSession } from "../../app/providers/authSessionContext";
 
-function StatusSkeleton() {
-  return (
-    <div className="space-y-4 animate-pulse">
-      <div className="h-6 w-32 bg-slate-200 rounded"></div>
-      <div className="space-y-3">
-        <div className="h-24 bg-slate-100 rounded-xl"></div>
-        <div className="h-24 bg-slate-100 rounded-xl"></div>
-      </div>
-    </div>
-  );
+type StatusResult = { id: string; full_name: string; status: ApplicantStatus; program_name: string };
+
+async function lookupStatus(email: string, phone: string, signal: AbortSignal) {
+  const { data, error } = await supabase.rpc("check_applicant_status", {
+    p_email: email.trim(),
+    p_phone: phone.trim(),
+  }).abortSignal(signal);
+  if (error) throw error;
+  return (data ?? []) as StatusResult[];
 }
 
 export function AdmissionStatusPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { session } = useAuthSession();
+  const userId = session?.user?.id;
+  const userEmail = session?.user?.email ?? "";
 
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [searched, setSearched] = useState(false);
-  const [applicantsList, setApplicantsList] = useState<any[]>([]);
+  const [applicantsList, setApplicantsList] = useState<StatusResult[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
 
-  const isLearnerPortal = window.location.pathname.startsWith('/learner');
+  const isLearnerPortal = location.pathname.startsWith("/learner");
 
-  // Load profile details and auto-search if logged in
   useEffect(() => {
-    if (session?.user?.id) {
-      autoFillAndSearch();
-    }
-  }, [session?.user?.id]);
-
-  const autoFillAndSearch = async () => {
-    setIsLoading(true);
+    const controller = new AbortController();
+    request.current?.abort();
+    request.current = controller;
+    setEmail(userEmail);
+    setPhone("");
+    setSearched(false);
+    setApplicantsList([]);
     setErrorMsg(null);
-    try {
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("email, phone")
-        .eq("id", session!.user.id)
-        .maybeSingle();
-
-      if (profile) {
-        setEmail(profile.email || session!.user.email || "");
-        setPhone(profile.phone || "");
-
-        if (profile.email || session!.user.email) {
-          const { data, error } = await supabase.rpc("check_applicant_status", {
-            p_email: profile.email || session!.user.email,
-            p_phone: profile.phone || ""
-          });
-
+    setIsLoading(!!userId);
+    if (userId) {
+      void (async () => {
+        try {
+          const { data: profile, error } = await supabase.from("profiles").select("email,phone")
+            .eq("id", userId).abortSignal(controller.signal).maybeSingle();
+          if (controller.signal.aborted) return;
           if (error) throw error;
-          setApplicantsList(data || []);
-          setSearched(true);
+          const registeredEmail = profile?.email || userEmail;
+          const registeredPhone = profile?.phone?.trim() ?? "";
+          setEmail(registeredEmail);
+          setPhone(registeredPhone);
+          if (!registeredEmail || !registeredPhone) return;
+          const results = await lookupStatus(registeredEmail, registeredPhone, controller.signal);
+          if (!controller.signal.aborted) {
+            setApplicantsList(results);
+            setSearched(true);
+          }
+        } catch {
+          if (!controller.signal.aborted) setErrorMsg("Pencarian otomatis gagal. Gunakan email dan nomor WhatsApp yang Anda daftarkan.");
+        } finally {
+          if (!controller.signal.aborted) setIsLoading(false);
         }
-      }
-    } catch (err) {
-      console.error("Auto-search status error:", err);
-      setErrorMsg("Gagal memuat status pendaftaran otomatis.");
-    } finally {
-      setIsLoading(false);
+      })();
     }
-  };
+    return () => request.current?.abort();
+  }, [userId, userEmail]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setIsLoading(true);
     setErrorMsg(null);
     setSearched(false);
     setApplicantsList([]);
 
     try {
-      const { data, error } = await supabase.rpc("check_applicant_status", {
-        p_email: email.trim(),
-        p_phone: phone.trim()
-      });
-
-      if (error) throw error;
-
-      setApplicantsList(data || []);
-      setSearched(true);
-    } catch (err: any) {
-      console.error("Status lookup error:", err);
-      setErrorMsg("Terjadi kesalahan sistem saat mencari pendaftaran. Silakan coba lagi.");
+      const results = await lookupStatus(email, phone, controller.signal);
+      if (!controller.signal.aborted) {
+        setApplicantsList(results);
+        setSearched(true);
+      }
+    } catch {
+      if (!controller.signal.aborted) setErrorMsg("Status pendaftaran belum dapat dimuat. Coba lagi.");
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) setIsLoading(false);
     }
   };
 
@@ -160,10 +158,7 @@ export function AdmissionStatusPage() {
           </div>
           <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight">Cek Status Pendaftaran</h1>
           <p className="mt-3 text-sm sm:text-base text-slate-600">
-            {session 
-              ? "Status pendaftaran Anda saat ini terdeteksi dari akun terhubung." 
-              : "Pantau perkembangan status penerimaan Anda cukup dengan Email dan Nomor WhatsApp yang didaftarkan."
-            }
+            Gunakan email dan nomor WhatsApp yang Anda isi saat mendaftar.
           </p>
         </div>
 
@@ -171,22 +166,20 @@ export function AdmissionStatusPage() {
           <div className="h-2 bg-gradient-to-r from-primary to-emerald-500"></div>
           <CardContent className="p-6 sm:p-8">
             
-            {/* Display search form if not logged in */}
-            {!session && (
-              <form onSubmit={handleSearch} className="space-y-5 mb-8">
+              <form onSubmit={handleSearch} className="space-y-5">
                 {errorMsg && (
-                  <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm font-medium flex gap-3 items-start animate-in shake">
+                  <div role="alert" className="p-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm font-medium flex gap-3 items-start">
                     <AlertCircle className="h-5 w-5 shrink-0" />
                     <p>{errorMsg}</p>
                   </div>
                 )}
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">Email Terdaftar</label>
-                  <Input required type="email" placeholder="Misal: fulan@contoh.com" value={email} onChange={e => setEmail(e.target.value)} />
+                  <label htmlFor="status-email" className="block text-sm font-semibold text-slate-700 mb-1.5">Email terdaftar</label>
+                  <Input id="status-email" required type="email" autoComplete="email" placeholder="fulan@contoh.com" value={email} onChange={e => setEmail(e.target.value)} />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">Nomor WhatsApp Terdaftar</label>
-                  <Input required type="tel" placeholder="Misal: 0812xxxxxx" value={phone} onChange={e => setPhone(e.target.value)} />
+                  <label htmlFor="status-phone" className="block text-sm font-semibold text-slate-700 mb-1.5">Nomor WhatsApp terdaftar</label>
+                  <Input id="status-phone" required type="tel" autoComplete="tel" placeholder="0812xxxxxx" value={phone} onChange={e => setPhone(e.target.value)} />
                 </div>
                 <Button type="submit" disabled={isLoading} className="w-full h-12 text-base font-bold bg-primary hover:bg-primary/90 text-white font-bold transition-colors">
                   {isLoading ? (
@@ -200,57 +193,34 @@ export function AdmissionStatusPage() {
                   )}
                 </Button>
               </form>
-            )}
-
-            {/* Error banner for logged-in search */}
-            {session && errorMsg && (
-              <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm font-medium flex gap-3 items-start mb-6 animate-in shake">
-                <AlertCircle className="h-5 w-5 shrink-0" />
-                <p>{errorMsg}</p>
-              </div>
-            )}
-
-            {/* Loading skeletons for auto search */}
-            {isLoading && session && (
-              <StatusSkeleton />
-            )}
 
             {/* Results display */}
             {searched && (
-              <div className="space-y-6 animate-in zoom-in-95 duration-300">
+              <div className="mt-6 space-y-4">
                 <div className="border-b pb-3 flex items-center justify-between">
                   <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500">Hasil Pencarian</h3>
-                  <span className="text-xs bg-slate-100 px-2.5 py-1 rounded text-slate-600 font-semibold">{applicantsList.length} Ditemukan</span>
+                  <span role="status" className="text-xs bg-slate-100 px-2.5 py-1 rounded text-slate-600 font-semibold">{applicantsList.length} pendaftaran</span>
                 </div>
 
                 {applicantsList.length > 0 ? (
                   <div className="space-y-6">
                     
-                    {/* User identity card */}
-                    <div className="flex items-center gap-3 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
-                      <div className="h-12 w-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-lg">
-                        {applicantsList[0].full_name.charAt(0).toUpperCase()}
-                      </div>
-                      <div>
-                        <p className="font-bold text-slate-800">{applicantsList[0].full_name}</p>
-                        <p className="text-xs text-slate-500">{email}</p>
-                      </div>
-                    </div>
-
-                    {/* Applications List */}
                     <div className="space-y-4">
-                      {applicantsList.map((app) => {
+                      {applicantsList.map((app, index) => {
                         const config = getStatusConfig(app.status);
                         return (
-                          <div key={app.id} className="border border-slate-150 rounded-xl overflow-hidden shadow-sm bg-white hover:shadow-md transition-shadow duration-200">
+                          <div key={`${app.id}/${app.program_name}/${index}`} className="border border-slate-150 rounded-xl overflow-hidden shadow-sm bg-white">
                             {/* Card header */}
                             <div className="bg-slate-50/30 px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                               <div className="flex items-center gap-2">
                                 <BookOpen className="h-4.5 w-4.5 text-slate-400" />
-                                <span className="font-bold text-slate-800 text-sm">{app.program_name}</span>
+                                <div className="min-w-0 break-words">
+                                  <p className="font-bold text-slate-800 text-sm">{app.program_name}</p>
+                                  <p className="text-xs text-muted-foreground">{app.full_name}</p>
+                                </div>
                               </div>
                               <span className={`px-2.5 py-1 rounded-full text-xs font-bold border uppercase tracking-wide w-fit ${config.badge}`}>
-                                {(applicantStatusLabels as any)[app.status] || app.status}
+                                {applicantStatusLabels[app.status] || app.status}
                               </span>
                             </div>
 
