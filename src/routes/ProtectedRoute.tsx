@@ -23,7 +23,8 @@ export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) 
   }
 
   if (!session) {
-    return <Navigate to={getLoginPortalForPath(location.pathname)} replace state={{ from: location.pathname }} />;
+    const from = location.pathname + location.search + location.hash;
+    return <Navigate to={getLoginPortalForPath(location.pathname)} replace state={{ from }} />;
   }
 
   const roleCodes = roles.map((role) => role.code);

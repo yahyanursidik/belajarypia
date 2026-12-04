@@ -21,12 +21,13 @@ import {
 } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import {
-  formatRegistrationDateTime,
   getRegistrationWindowState,
   isRegistrationOpen,
   normalizeGroupSettings,
   selectRegistrationForm,
 } from "../../lib/admission";
+import { formatWibDateTime } from "../../lib/dateRange";
+import { validHttpLink } from "../../lib/admissionWorkspace";
 import { supabase } from "../../lib/supabase";
 import { useAuthSession } from "../../app/providers/authSessionContext";
 
@@ -143,7 +144,8 @@ export function AdmissionPortalPage() {
   const [submittedApplicantId, setSubmittedApplicantId] = useState<
     string | null
   >(null);
-  const [isOpeningGroup, setIsOpeningGroup] = useState(false);
+  const [isLoadingGroupLink, setIsLoadingGroupLink] = useState(false);
+  const [assignedGroup, setAssignedGroup] = useState<{ link: string; name?: string } | null>(null);
   const [groupLinkError, setGroupLinkError] = useState<string | null>(null);
 
   // Verification states
@@ -450,6 +452,8 @@ export function AdmissionPortalPage() {
         throw submissionError ?? new Error("Pendaftaran tidak dapat disimpan.");
 
       setSubmittedApplicantId(applicantId);
+      setAssignedGroup(null);
+      setGroupLinkError(null);
       setStandardData((current) => ({ ...current, phone: normalizedPhone }));
 
       setIsSuccess(true);
@@ -460,40 +464,30 @@ export function AdmissionPortalPage() {
     }
   };
 
-  const openAssignedGroupLink = async () => {
-    if (!formConfig || !submittedApplicantId || isOpeningGroup) {
+  const prepareAssignedGroupLink = async () => {
+    if (!formConfig || !submittedApplicantId || isLoadingGroupLink || assignedGroup) {
       return;
     }
 
-    setIsOpeningGroup(true);
+    setIsLoadingGroupLink(true);
     setGroupLinkError(null);
-    const popup = window.open("", "_blank", "noopener,noreferrer");
-
-    const { data, error } = await supabase.rpc(
-      "claim_registration_group_link",
-      {
+    try {
+      const { data, error } = await supabase.rpc("claim_registration_group_link", {
         p_form_id: formConfig.id,
         p_applicant_id: submittedApplicantId,
         p_gender: standardData.gender || null,
-      },
-    );
-
-    const claim = Array.isArray(data) ? data[0] : data;
-    const inviteLink = claim?.group_link as string | undefined;
-
-    if (error || !inviteLink) {
-      popup?.close();
-      setGroupLinkError(
-        error?.message ||
-          "Tautan grup belum tersedia atau semua tautan sudah penuh.",
-      );
-    } else if (popup) {
-      popup.location.href = inviteLink;
-    } else {
-      window.location.href = inviteLink;
+      });
+      const claim = Array.isArray(data) ? data[0] : data;
+      if (error || typeof claim?.group_link !== "string" || !validHttpLink(claim.group_link)) {
+        setGroupLinkError(error?.message || "Tautan grup belum tersedia atau semua tautan sudah penuh.");
+        return;
+      }
+      setAssignedGroup({ link: claim.group_link, name: typeof claim.group_name === "string" ? claim.group_name : undefined });
+    } catch {
+      setGroupLinkError("Undangan grup belum dapat dimuat. Coba lagi.");
+    } finally {
+      setIsLoadingGroupLink(false);
     }
-
-    setIsOpeningGroup(false);
   };
 
   const isLearnerPortal = window.location.pathname.startsWith("/learner");
@@ -541,8 +535,8 @@ export function AdmissionPortalPage() {
             </h2>
             <p className="text-slate-500 mb-6">
               {isUpcoming
-                ? `Pendaftaran program ini akan dibuka pada ${formatRegistrationDateTime(formConfig.registration_open_at)}.`
-                : `Periode pendaftaran program ini berakhir pada ${formatRegistrationDateTime(formConfig.registration_close_at)}.`}
+                ? `Pendaftaran program ini akan dibuka pada ${formatWibDateTime(formConfig.registration_open_at)} WIB.`
+                : `Periode pendaftaran program ini berakhir pada ${formatWibDateTime(formConfig.registration_close_at)} WIB.`}
             </p>
             <Button
               onClick={() => navigate(isLearnerPortal ? "/learner" : "/")}
@@ -593,20 +587,23 @@ export function AdmissionPortalPage() {
                 </div>
                 <div className="p-6 flex flex-col gap-3">
                   {groupLinkError && (
-                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                       {groupLinkError}
                     </div>
                   )}
-                  <Button
-                    type="button"
-                    onClick={() => void openAssignedGroupLink()}
-                    disabled={isOpeningGroup || !submittedApplicantId}
-                    className="w-full justify-center bg-primary hover:bg-primary/90 text-white"
-                  >
-                    {isOpeningGroup
-                      ? "Menyiapkan tautan..."
-                      : "Buka Tautan Grup"}
-                  </Button>
+                  {assignedGroup ? (
+                    <>
+                      <p role="status" className="text-sm text-slate-700">{assignedGroup.name ? `Undangan untuk ${assignedGroup.name} siap dibuka.` : "Tautan undangan siap dibuka."}</p>
+                      <Button asChild className="min-h-11 w-full">
+                        <a href={assignedGroup.link} target="_blank" rel="noreferrer">Buka tautan grup</a>
+                      </Button>
+                    </>
+                  ) : (
+                    <Button type="button" onClick={() => void prepareAssignedGroupLink()} disabled={isLoadingGroupLink || !submittedApplicantId}
+                      className="min-h-11 w-full">
+                      {isLoadingGroupLink ? "Menyiapkan tautan…" : "Siapkan tautan grup"}
+                    </Button>
+                  )}
                 </div>
               </div>
             )}

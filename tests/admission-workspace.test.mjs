@@ -5,12 +5,15 @@ import {
   filterApplications,
   summarizeApplications,
   latestProgramForms,
+  programAdmissionPublication,
   programAdmissionState,
   draftFromForm,
+  findAdmissionDraftIssue,
   validateAdmissionDraft,
   confirmedAdmissionResult,
   admissionPage,
 } from "../src/lib/admissionWorkspace.ts";
+import { fromWibDateTimeLocal, toWibDateTimeLocal } from "../src/lib/dateRange.ts";
 const program = {
   id: "p1",
   code: "THS",
@@ -130,6 +133,42 @@ test("form validation rejects reversed windows, duplicate options, missing group
     ),
     /HTTP/,
   );
+});
+test("draft flow validates earlier steps before advancing and uses WIB independently of the device", () => {
+  const draft = draftFromForm(null, program, []);
+  const instant = fromWibDateTimeLocal("2026-12-04T12:30");
+  assert.equal(instant, "2026-12-04T05:30:00.000Z");
+  assert.equal(toWibDateTimeLocal(instant), "2026-12-04T12:30");
+  assert.equal(fromWibDateTimeLocal("2026-02-30T12:30"), null);
+  const badTime = { ...draft, registration_open_at: instant, registration_close_at: instant };
+  assert.equal(findAdmissionDraftIssue(badTime, program, 1)?.step, 0);
+  const badField = {
+    ...draft,
+    fields: [{ field_key: "q1", label: "", field_type: "text", order_no: 0, is_required: false, options_json: null }],
+  };
+  assert.equal(findAdmissionDraftIssue(badField, program, 1), null);
+  assert.equal(findAdmissionDraftIssue(badField, program, 2)?.step, 1);
+  const badLimit = {
+    ...draft,
+    group_settings: {
+      ...draft.group_settings,
+      platform: "telegram",
+      general_groups: [{ name: "Grup", link: "https://t.me/example", click_limit: 1000000000 }],
+    },
+  };
+  assert.equal(findAdmissionDraftIssue(badLimit, program)?.step, 2);
+});
+test("public links follow saved enrollment mode and the form available to applicants", () => {
+  const now = new Date("2026-12-04T05:30:00Z");
+  const latestDraft = { id: "draft", program_id: program.id, title: "Draf", status: "draft", created_at: "2026-12-02" };
+  const active = { id: "active", program_id: program.id, title: "Pendaftaran", status: "active", created_at: "2026-12-01" };
+  const global = { ...active, id: "global", program_id: null };
+  assert.equal(programAdmissionPublication(program, [latestDraft], now).path, null);
+  assert.deepEqual(programAdmissionPublication(program, [latestDraft, active], now),
+    { state: "open", path: "/pendaftaran/p1", form: active });
+  assert.equal(programAdmissionPublication(program, [latestDraft, global], now).form.id, "global");
+  assert.equal(programAdmissionPublication({ ...program, feature_flags: { use_direct_enrollment: true } }, [active], now).path, "/katalog/p1");
+  assert.equal(programAdmissionPublication({ ...program, status: "archived" }, [active], now).path, null);
 });
 test("confirmed acceptance requires both participant and enrollment, while notes can acknowledge legacy accepted applications", () => {
   assert.throws(() => confirmedAdmissionResult({}, true), /mengonfirmasi/);

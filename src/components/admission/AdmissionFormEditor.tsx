@@ -1,240 +1,206 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  Copy,
-  ExternalLink,
-  Plus,
-  Trash2,
-} from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Copy, ExternalLink } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { WizardSteps } from "../ui/wizard-steps";
 import { useAuthSession } from "../../app/providers/authSessionContext";
+import { loadAdmissionGroupClaims, loadProgramAdmissionForms, type AdmissionGroupClaim } from "../../lib/admissionData";
 import {
-  fromDateTimeLocalValue,
-  toDateTimeLocalValue,
-  type GroupSettings,
-} from "../../lib/admission";
-import {
+  admissionEditorSteps,
   admissionMutationError,
+  admissionWindowLabels,
   draftFromForm,
-  validateAdmissionDraft,
+  findAdmissionDraftIssue,
+  programAdmissionPublication,
+  type AdmissionEditorStep,
   type AdmissionField,
   type AdmissionForm,
   type AdmissionProgram,
   type FormDraft,
+  type GroupBucket,
 } from "../../lib/admissionWorkspace";
+import type { MvpFeatureFlags } from "../../lib/organization";
 import { supabase } from "../../lib/supabase";
-type Claim = { group_bucket: string; group_index: number };
-type Bucket = "general_groups" | "ikhwan_groups" | "akhwat_groups";
-const steps = ["Pengaturan", "Pertanyaan", "Undangan grup", "Tinjau"];
-export function AdmissionFormEditor({
-  programId,
-  onFlagsChanged,
-  onSaved,
-}: {
+import { AdmissionDraftReview, AdmissionGroupsFields, AdmissionQuestionsFields, AdmissionSettingsFields } from "./AdmissionFormSteps";
+
+type EditorData = { program: AdmissionProgram; forms: AdmissionForm[]; savedDraft: FormDraft };
+type StoredDraft = { draft: FormDraft; step?: AdmissionEditorStep };
+
+function readStoredDraft(key: string): StoredDraft | null {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(key) || "null") as StoredDraft | FormDraft | null;
+    if (!cached) return null;
+    const entry = "draft" in cached ? cached : { draft: cached };
+    const { draft } = entry;
+    return draft && typeof draft.title === "string" && typeof draft.description === "string" &&
+      Array.isArray(draft.fields) && Array.isArray(draft.group_settings?.general_groups) &&
+      Array.isArray(draft.group_settings?.ikhwan_groups) && Array.isArray(draft.group_settings?.akhwat_groups) ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+const stepNotes = [
+  "Pilih cara mendaftar dan atur kapan formulir dapat diisi.",
+  "Tambahkan informasi yang diperlukan untuk meninjau pendaftar.",
+  "Kelola undangan WhatsApp atau Telegram untuk pendaftar.",
+  "Periksa perubahan sebelum menerapkannya pada pendaftaran program.",
+];
+
+export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, onSaved }: {
   programId: string;
-  onFlagsChanged?: (flags: Record<string, unknown>) => void;
+  initialStep?: AdmissionEditorStep;
+  onFlagsChanged?: (flags: Partial<MvpFeatureFlags>) => void;
   onSaved?: () => void;
 }) {
   const { user } = useAuthSession();
   const storageKey = `ypia:admission-draft:${user?.id ?? "unknown"}:${programId}`;
-  const [program, setProgram] = useState<AdmissionProgram | null>(null);
+  const [editor, setEditor] = useState<EditorData | null>(null);
   const [draft, setDraft] = useState<FormDraft | null>(null);
-  const [baseline, setBaseline] = useState("");
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState<AdmissionEditorStep>(initialStep ?? 0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [loadError, setLoadError] = useState("");
-  const [claims, setClaims] = useState<Claim[]>([]);
+  const [claims, setClaims] = useState<AdmissionGroupClaim[]>([]);
   const [claimsError, setClaimsError] = useState(false);
-  const [otherActiveForms, setOtherActiveForms] = useState(false);
   const [reload, setReload] = useState(0);
-  const ignoreStored = useRef(false);
-  const [removeQuestion, setRemoveQuestion] = useState<number | null>(null);
   const [discardConfirm, setDiscardConfirm] = useState(false);
+  const ignoreStored = useRef(false);
+  const focusStep = useRef(false);
+  const stepHeading = useRef<HTMLHeadingElement>(null);
+  const saveRequest = useRef<AbortController | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setLoadError("");
     void (async () => {
       try {
-        const [programResult, formResult] = await Promise.all([
-          supabase
-            .from("programs")
-            .select("id,code,name,status,curriculum_model,feature_flags")
-            .eq("id", programId)
-            .abortSignal(controller.signal)
-            .single(),
-          supabase
-            .from("registration_forms")
-            .select("*")
-            .eq("program_id", programId)
-            .order("created_at", { ascending: false })
-            .order("id", { ascending: false })
-            .abortSignal(controller.signal),
+        const [programResult, { programForms, globalForms }] = await Promise.all([
+          supabase.from("programs").select("id,code,name,status,curriculum_model,feature_flags")
+            .eq("id", programId).abortSignal(signal).single(),
+          loadProgramAdmissionForms(programId, signal),
         ]);
-        if (controller.signal.aborted) return;
-        if (programResult.error || formResult.error || !programResult.data)
-          throw new Error();
-        const forms = (formResult.data ?? []) as AdmissionForm[];
-        const form = forms[0] ?? null;
-        setOtherActiveForms(
-          forms.some((row) => row.id !== form?.id && row.status === "active"),
-        );
+        if (signal.aborted) return;
+        if (programResult.error || !programResult.data) throw programResult.error ?? new Error();
+        const program = programResult.data as AdmissionProgram;
+        const form = programForms[0] ?? null;
         let fields: AdmissionField[] = [];
+        let recordedClaims: AdmissionGroupClaim[] = [];
+        let usageFailed = false;
         if (form) {
-          const [fieldResult, claimResult] = await Promise.all([
-            supabase
-              .from("registration_form_fields")
-              .select("*")
-              .eq("form_id", form.id)
-              .order("order_no")
-              .abortSignal(controller.signal),
-            supabase
-              .from("registration_group_link_claims")
-              .select("group_bucket,group_index")
-              .eq("form_id", form.id)
-              .abortSignal(controller.signal),
+          const [fieldResult, claimsResult] = await Promise.all([
+            supabase.from("registration_form_fields").select("*").eq("form_id", form.id)
+              .order("order_no").order("id").abortSignal(signal),
+            loadAdmissionGroupClaims(form.id, signal).then((claims) => ({ claims, failed: false }), () => ({ claims: [], failed: true })),
           ]);
-          if (controller.signal.aborted) return;
+          if (signal.aborted) return;
           if (fieldResult.error) throw fieldResult.error;
-          fields = fieldResult.data ?? [];
-          setClaims(claimResult.data ?? []);
-          setClaimsError(!!claimResult.error);
-        } else {
-          setClaims([]);
-          setClaimsError(false);
+          fields = (fieldResult.data ?? []) as AdmissionField[];
+          recordedClaims = claimsResult.claims;
+          usageFailed = claimsResult.failed;
         }
-        const current = programResult.data as AdmissionProgram;
-        const serverDraft = draftFromForm(form, current, fields);
-        setProgram(current);
-        setBaseline(JSON.stringify(serverDraft));
-        let next = serverDraft;
-        if (!ignoreStored.current) {
-          try {
-            const saved = JSON.parse(
-              sessionStorage.getItem(storageKey) || "null",
-            ) as FormDraft | null;
-            if (
-              saved &&
-              Array.isArray(saved.fields) &&
-              saved.group_settings &&
-              typeof saved.title === "string"
-            ) {
-              next = saved;
-              setMessage("Draf terakhir dipulihkan.");
-            }
-          } catch {
-            /* A damaged local draft never prevents loading server data. */
-          }
-        }
+
+        const savedDraft = draftFromForm(form, program, fields);
+        const stored = ignoreStored.current ? null : readStoredDraft(storageKey);
         ignoreStored.current = false;
-        setDraft(next);
+        setEditor({ program, forms: [...programForms, ...globalForms], savedDraft });
+        setDraft(stored?.draft ?? savedDraft);
+        setClaims(recordedClaims);
+        setClaimsError(usageFailed);
+        if (stored?.step !== undefined && Object.hasOwn(admissionEditorSteps, stored.step) && initialStep === undefined) setStep(stored.step);
       } catch {
-        if (!controller.signal.aborted)
-          setLoadError("Pengaturan formulir belum dapat dimuat. Coba lagi.");
+        if (!signal.aborted) setLoadError("Pengaturan pendaftaran belum dapat dimuat.");
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     })();
     return () => controller.abort();
-  }, [programId, storageKey, reload]);
-  const dirty = !!draft && JSON.stringify(draft) !== baseline;
+  }, [programId, storageKey, reload, initialStep]);
+
+  useEffect(() => () => saveRequest.current?.abort(), []);
+
+  const dirty = Boolean(draft && editor && JSON.stringify(draft) !== JSON.stringify(editor.savedDraft));
+  const stale = Boolean(draft && editor && (
+    draft.id !== editor.savedDraft.id || draft.updated_at !== editor.savedDraft.updated_at
+  ));
   useEffect(() => {
-    if (!draft || loading) return;
+    if (!draft || loading || loadError) return;
     try {
-      if (dirty) sessionStorage.setItem(storageKey, JSON.stringify(draft));
+      if (dirty) sessionStorage.setItem(storageKey, JSON.stringify({ draft, step }));
       else sessionStorage.removeItem(storageKey);
     } catch {
-      /* Saving on the server remains available when browser storage is full. */
+      // The form can still be saved when session storage is unavailable.
     }
-  }, [draft, loading, dirty, storageKey]);
+  }, [draft, loading, loadError, dirty, storageKey, step]);
   useEffect(() => {
     if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  function change(patch: Partial<FormDraft>) {
-    setDraft((current) => (current ? { ...current, ...patch } : current));
-    setError("");
-    setMessage("");
-  }
-  function changeField(index: number, patch: Partial<AdmissionField>) {
-    if (!draft) return;
-    change({
-      fields: draft.fields.map((field, i) =>
-        i === index ? { ...field, ...patch } : field,
-      ),
-    });
-  }
-  function moveField(index: number, amount: number) {
-    if (!draft) return;
-    const fields = [...draft.fields];
-    [fields[index], fields[index + amount]] = [
-      fields[index + amount],
-      fields[index],
-    ];
-    change({ fields });
-  }
-  function groupChange(patch: Partial<GroupSettings>) {
-    if (draft)
-      change({ group_settings: { ...draft.group_settings, ...patch } });
-  }
-  function changeGroup(
-    bucket: Bucket,
-    index: number,
-    patch: Record<string, unknown>,
-  ) {
-    if (!draft) return;
-    groupChange({
-      [bucket]: draft.group_settings[bucket].map((group, i) =>
-        i === index ? { ...group, ...patch } : group,
-      ),
-    });
-  }
-  function newQuestion() {
-    if (!draft) return;
-    change({
-      fields: [
-        ...draft.fields,
-        {
-          field_key: `q_${crypto.randomUUID().replaceAll("-", "")}`,
-          label: "",
-          field_type: "text",
-          is_required: false,
-          options_json: null,
-          order_no: draft.fields.length,
-        },
-      ],
-    });
-  }
-  function resetDraft() {
-    try {
-      sessionStorage.removeItem(storageKey);
-    } catch {
-      /* optional local cache */
+  useLayoutEffect(() => {
+    if (!focusStep.current || loading) return;
+    focusStep.current = false;
+    stepHeading.current?.focus({ preventScroll: true });
+    stepHeading.current?.scrollIntoView({ block: "start" });
+  }, [step, error, loading]);
+
+  const usage = useMemo(() => {
+    const buckets = new Map<GroupBucket, Map<number, number>>();
+    for (const claim of claims) {
+      const counts = buckets.get(claim.group_bucket) ?? new Map<number, number>();
+      counts.set(claim.group_index, (counts.get(claim.group_index) ?? 0) + 1);
+      buckets.set(claim.group_bucket, counts);
     }
-    ignoreStored.current = true;
-    setStep(0);
+    return buckets;
+  }, [claims]);
+
+  function change(patch: Partial<FormDraft>) {
+    setDraft((current) => current ? { ...current, ...patch } : current);
     setError("");
     setMessage("");
-    setReload((value) => value + 1);
   }
-  async function save() {
-    if (!draft || !program || busy) return;
-    const problem = validateAdmissionDraft(draft, program);
-    if (problem) {
-      setError(problem);
+
+  function showStep(next: AdmissionEditorStep, issue = "") {
+    if (next === step && issue === error) {
+      stepHeading.current?.focus();
       return;
     }
+    focusStep.current = true;
+    setStep(next);
+    setError(issue);
+    setDiscardConfirm(false);
+  }
+
+  function goToStep(next: AdmissionEditorStep) {
+    if (!draft || !editor || busy) return;
+    const issue = next > step ? findAdmissionDraftIssue(draft, editor.program, next) : null;
+    if (issue) showStep(issue.step, issue.message);
+    else showStep(next);
+  }
+
+  function resetDraft() {
+    if (!editor) return;
+    setDraft(editor.savedDraft);
+    setDiscardConfirm(false);
+    setMessage("Versi tersimpan dimuat kembali.");
+    showStep(0);
+  }
+
+  async function save() {
+    if (!draft || !editor || busy || stale) return;
+    const problem = findAdmissionDraftIssue(draft, editor.program);
+    if (problem) {
+      showStep(problem.step, problem.message);
+      return;
+    }
+    saveRequest.current?.abort();
+    const controller = new AbortController();
+    saveRequest.current = controller;
     setBusy(true);
     setError("");
     setMessage("");
@@ -252,709 +218,130 @@ export function AdmissionFormEditor({
           registration_close_at: draft.registration_close_at,
           group_settings: draft.group_settings,
         },
-        p_fields: draft.fields.map((field, index) => ({
-          ...field,
-          order_no: index,
-        })),
-      });
+        p_fields: draft.fields.map((field, index) => ({ ...field, order_no: index })),
+      }).abortSignal(controller.signal);
+      if (controller.signal.aborted) return;
       if (error) throw error;
-      if (!data?.form_id || !data?.updated_at)
-        throw new Error(
-          "Server belum mengonfirmasi formulir. Muat ulang sebelum mengulang.",
-        );
+      if (!data?.form_id || !data?.updated_at) throw new Error("Server belum mengonfirmasi formulir. Muat ulang sebelum mengulang.");
       try {
         sessionStorage.removeItem(storageKey);
       } catch {
-        /* optional local cache */
+        // The refreshed server version remains the source of truth.
       }
       ignoreStored.current = true;
-      setDraft(null);
-      setMessage("Formulir dan pengaturan pendaftaran tersimpan.");
-      onFlagsChanged?.(data.feature_flags ?? {});
+      showStep(0);
+      focusStep.current = false;
+      setLoading(true);
+      setMessage("Pengaturan pendaftaran tersimpan.");
+      onFlagsChanged?.(data.feature_flags ?? { use_direct_enrollment: draft.direct });
       onSaved?.();
       setReload((value) => value + 1);
-    } catch (error) {
-      setError(admissionMutationError(error));
+    } catch (problem) {
+      if (!controller.signal.aborted) setError(admissionMutationError(problem));
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
-  async function copyLink() {
-    if (!program || !draft) return;
+
+  async function copyLink(url: string) {
     try {
-      await navigator.clipboard.writeText(
-        `${window.location.origin}${draft.direct ? "/katalog/" : "/pendaftaran/"}${program.id}`,
-      );
-      setMessage("Tautan pendaftaran disalin.");
+      await navigator.clipboard.writeText(url);
+      setError("");
+      setMessage("Tautan publik disalin.");
     } catch {
-      setError("Tautan belum dapat disalin. Gunakan tombol Buka halaman.");
+      setError("Salin alamat dari kolom Tautan publik.");
     }
   }
-  if (loading)
-    return (
-      <p role="status" className="program-loading">
-        Memuat pengaturan formulir…
-      </p>
-    );
-  if (loadError || !draft || !program)
-    return (
-      <div className="admission-empty">
-        <p role="alert" className="program-error">
-          {loadError || "Program belum tersedia."}
-        </p>
-        <Button
-          variant="outline"
-          onClick={() => setReload((value) => value + 1)}
-        >
-          Coba lagi
-        </Button>
-      </div>
-    );
-  const groups = draft.group_settings;
-  const activeBuckets: Bucket[] = groups.separated_gender
-    ? ["ikhwan_groups", "akhwat_groups", "general_groups"]
-    : ["general_groups"];
+
+  if (loading) return <p role="status" className="program-loading">Memuat pengaturan pendaftaran…</p>;
+  if (loadError || !editor || !draft) return (
+    <div className="admission-empty">
+      <p role="alert" className="program-error">{loadError || "Program belum tersedia."}</p>
+      <Button variant="outline" onClick={() => setReload((value) => value + 1)}>Coba lagi</Button>
+    </div>
+  );
+
+  const publication = programAdmissionPublication(editor.program, editor.forms);
+  const publicUrl = publication.path ? new URL(publication.path, window.location.origin).toString() : null;
+  const replacesActive = editor.forms.some((form) => form.program_id === programId && form.status === "active" && form.id !== editor.savedDraft.id);
+  const reviewIssues = findAdmissionDraftIssue(draft, editor.program);
+
   return (
     <section className="program-panel admission-form-editor">
-      <div className="program-section-heading">
+      <div className="admission-live-panel">
         <div>
-          <h2>{draft.id ? "Pengaturan pendaftaran" : "Siapkan pendaftaran"}</h2>
-          <p className="text-xs text-muted-foreground">
-            {dirty || !draft.id
-              ? "Draf belum disimpan"
-              : "Pengaturan tersimpan"}
+          <h3>Pendaftaran publik</h3>
+          <p>
+            <span className={`admission-badge admission-tone-${["open", "direct"].includes(publication.state) ? "emerald" : "slate"}`}>
+              {admissionWindowLabels[publication.state]}
+            </span>
+            {publication.form && <span className="admission-editor-hint">
+              {publication.form.program_id ? publication.form.title : `Formulir umum · ${publication.form.title}`}
+            </span>}
           </p>
+          {!publication.path && <p className="admission-editor-hint">
+            {publication.state === "inactive" ? "Aktifkan program agar pendaftaran dapat dibuka." : "Tautan tersedia setelah pengaturan pendaftaran diaktifkan dan disimpan."}
+          </p>}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => void copyLink()}>
-            <Copy size={14} />
-            Salin tautan
-          </Button>
-          <Button asChild size="sm" variant="outline">
-            <a
-              href={`${draft.direct ? "/katalog/" : "/pendaftaran/"}${program.id}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Buka halaman
-              <ExternalLink size={14} />
-            </a>
-          </Button>
-        </div>
+        {publication.path && publicUrl && (
+          <div className="admission-public-link">
+            <label>
+              Tautan publik
+              <Input readOnly value={publicUrl} onFocus={(event) => event.currentTarget.select()} />
+            </label>
+            <div className="program-workspace-actions">
+              <Button type="button" size="sm" variant="outline" onClick={() => void copyLink(publicUrl)}><Copy size={15} />Salin tautan</Button>
+              <Button size="sm" variant="outline" asChild><a href={publication.path} target="_blank" rel="noreferrer">
+                {publication.state === "direct" ? "Buka katalog" : "Buka formulir"} <ExternalLink size={15} />
+              </a></Button>
+            </div>
+          </div>
+        )}
       </div>
-      <WizardSteps steps={steps} current={step} />
-      {otherActiveForms && (
-        <p className="program-notice">
-          Masih ada formulir lama yang aktif. Menyimpan pengaturan ini akan
-          mengarsipkan formulir aktif lain dalam program yang sama.
-        </p>
+      <div className="admission-editor-status">
+        <p role="status">{message || (dirty ? "Draf lokal belum diterapkan" : draft.id ? "Pengaturan tersimpan" : "Siapkan formulir pertama")}</p>
+        {dirty && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setDiscardConfirm(true)}>Buang draf lokal</Button>}
+      </div>
+
+      {stale && <div className="program-notice" role="status">Versi server sudah berubah sejak draf ini dibuat. Periksa isian draf, lalu buang draf lokal untuk memakai versi terbaru.</div>}
+      {discardConfirm && (
+        <div className="admission-remove-confirm">
+          <p>Buang perubahan lokal dan gunakan pengaturan yang tersimpan di server?</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => setDiscardConfirm(false)}>Pertahankan draf</Button>
+          <Button type="button" size="sm" onClick={resetDraft}>Gunakan versi tersimpan</Button>
+        </div>
       )}
-      {message && (
-        <p role="status" className="admission-notice">
-          {message}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="program-error">
-          {error}
-        </p>
-      )}
+
+      <WizardSteps steps={admissionEditorSteps} current={step} disabled={busy} onSelect={(index) => goToStep(index as AdmissionEditorStep)} />
       <fieldset disabled={busy} className="admission-wizard-content">
-        {step === 0 && (
-          <div className="space-y-5">
-            <div
-              className="admission-mode-options"
-              role="radiogroup"
-              aria-label="Cara pendaftaran"
-            >
-              {[
-                {
-                  value: false,
-                  label: "Formulir & review",
-                  description: "Calon peserta mengisi formulir.",
-                },
-                {
-                  value: true,
-                  label: "Daftar langsung",
-                  description: "Peserta terdaftar melalui katalog.",
-                },
-              ].map((item) => (
-                <label
-                  key={String(item.value)}
-                  className="admission-mode-option"
-                >
-                  <input
-                    type="radio"
-                    name="admission-mode"
-                    checked={draft.direct === item.value}
-                    onChange={() => change({ direct: item.value })}
-                  />
-                  <span>
-                    <strong>{item.label}</strong>
-                    <small>{item.description}</small>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="admission-form-grid-fields">
-              <label>
-                Judul formulir
-                <Input
-                  value={draft.title}
-                  maxLength={180}
-                  onChange={(event) => change({ title: event.target.value })}
-                />
-              </label>
-              <label>
-                Status formulir
-                <select
-                  className="field-control"
-                  disabled={draft.direct}
-                  value={draft.direct ? "draft" : draft.status}
-                  onChange={(event) =>
-                    change({
-                      status: event.target.value as FormDraft["status"],
-                    })
-                  }
-                >
-                  <option value="draft">Draf</option>
-                  <option value="active">Aktif</option>
-                  <option value="archived">Arsip</option>
-                </select>
-              </label>
-              <label className="admission-field-wide">
-                Instruksi singkat
-                <textarea
-                  className="field-control min-h-20"
-                  maxLength={4000}
-                  value={draft.description}
-                  onChange={(event) =>
-                    change({ description: event.target.value })
-                  }
-                  placeholder="Petunjuk untuk calon peserta…"
-                />
-              </label>
-              <label>
-                Dibuka pada
-                <Input
-                  type="datetime-local"
-                  disabled={draft.direct}
-                  value={toDateTimeLocalValue(draft.registration_open_at)}
-                  onChange={(event) =>
-                    change({
-                      registration_open_at: fromDateTimeLocalValue(
-                        event.target.value,
-                      ),
-                    })
-                  }
-                />
-              </label>
-              <label>
-                Ditutup pada
-                <Input
-                  type="datetime-local"
-                  disabled={draft.direct}
-                  value={toDateTimeLocalValue(draft.registration_close_at)}
-                  onChange={(event) =>
-                    change({
-                      registration_close_at: fromDateTimeLocalValue(
-                        event.target.value,
-                      ),
-                    })
-                  }
-                />
-              </label>
-            </div>
-            {draft.direct ? (
-              <p className="program-notice">
-                Formulir disimpan sebagai draf saat daftar langsung aktif.
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Kosongkan tanggal untuk membuka tanpa batas waktu. Program harus
-                aktif.
-              </p>
-            )}
-          </div>
-        )}
-        {step === 1 && (
-          <div className="space-y-4">
-            <div className="admission-standard-fields">
-              <Check size={17} />
-              <span>
-                Data diri sudah tersedia: nama, email, WhatsApp, kota, jenis
-                kelamin, dan tanggal lahir.
-              </span>
-            </div>
-            <div className="program-section-heading">
-              <h3>
-                Pertanyaan tambahan{" "}
-                <span className="text-muted-foreground">
-                  ({draft.fields.length})
-                </span>
-              </h3>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={draft.fields.length >= 100}
-                onClick={newQuestion}
-              >
-                <Plus size={15} />
-                Tambah pertanyaan
-              </Button>
-            </div>
-            {draft.fields.length === 0 ? (
-              <div className="admission-empty">
-                <p>Tambahkan pertanyaan jika dibutuhkan.</p>
-              </div>
-            ) : (
-              draft.fields.map((field, index) => (
-                <article
-                  className="admission-question-card"
-                  key={field.field_key}
-                >
-                  <header>
-                    <strong>Pertanyaan {index + 1}</strong>
-                    <div className="flex gap-1">
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        disabled={index === 0}
-                        onClick={() => moveField(index, -1)}
-                        aria-label={`Naikkan pertanyaan ${index + 1}`}
-                      >
-                        <ArrowUp size={15} />
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        disabled={index === draft.fields.length - 1}
-                        onClick={() => moveField(index, 1)}
-                        aria-label={`Turunkan pertanyaan ${index + 1}`}
-                      >
-                        <ArrowDown size={15} />
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        onClick={() => setRemoveQuestion(index)}
-                        aria-label={`Hapus pertanyaan ${index + 1}`}
-                      >
-                        <Trash2 size={15} />
-                      </Button>
-                    </div>
-                  </header>
-                  <div className="admission-form-grid-fields">
-                    <label>
-                      Pertanyaan
-                      <Input
-                        value={field.label}
-                        onChange={(event) =>
-                          changeField(index, { label: event.target.value })
-                        }
-                        placeholder="Contoh: Tujuan mengikuti program"
-                      />
-                    </label>
-                    <label>
-                      Jenis jawaban
-                      <select
-                        className="field-control"
-                        value={field.field_type}
-                        onChange={(event) =>
-                          changeField(index, {
-                            field_type: event.target
-                              .value as AdmissionField["field_type"],
-                            options_json:
-                              event.target.value === "select" ? ["", ""] : null,
-                          })
-                        }
-                      >
-                        {Object.entries({
-                          text: "Teks singkat",
-                          textarea: "Teks panjang",
-                          email: "Email",
-                          phone: "Telepon",
-                          select: "Pilihan",
-                          file: "Dokumen / gambar",
-                        }).map(([value, label]) => (
-                          <option value={value} key={value}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {field.field_type === "select" && (
-                      <label className="admission-field-wide">
-                        Pilihan jawaban (satu per baris)
-                        <textarea
-                          className="field-control min-h-24"
-                          value={(field.options_json ?? []).join("\n")}
-                          onChange={(event) =>
-                            changeField(index, {
-                              options_json: event.target.value.split("\n"),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    <label className="admission-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={field.is_required}
-                        onChange={(event) =>
-                          changeField(index, {
-                            is_required: event.target.checked,
-                          })
-                        }
-                      />
-                      Wajib dijawab
-                    </label>
-                  </div>
-                </article>
-              ))
-            )}
-            {removeQuestion !== null && (
-              <div className="admission-remove-confirm" role="alert">
-                <p>
-                  Hapus pertanyaan {removeQuestion + 1} dari draf? Jawaban
-                  pendaftaran lama tetap tersimpan.
-                </p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setRemoveQuestion(null)}
-                >
-                  Batal
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    change({
-                      fields: draft.fields.filter(
-                        (_, index) => index !== removeQuestion,
-                      ),
-                    });
-                    setRemoveQuestion(null);
-                  }}
-                >
-                  Hapus dari draf
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-        {step === 2 && (
-          <div className="space-y-4">
-            <div className="admission-form-grid-fields">
-              <label>
-                Platform grup
-                <select
-                  className="field-control"
-                  value={groups.platform}
-                  onChange={(event) =>
-                    groupChange({
-                      platform: event.target.value as GroupSettings["platform"],
-                    })
-                  }
-                >
-                  <option value="none">Tanpa grup</option>
-                  <option value="whatsapp">WhatsApp</option>
-                  <option value="telegram">Telegram</option>
-                </select>
-              </label>
-              {groups.platform !== "none" && (
-                <label className="admission-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={groups.separated_gender}
-                    onChange={(event) =>
-                      groupChange({ separated_gender: event.target.checked })
-                    }
-                  />
-                  Pisahkan ikhwan dan akhwat
-                </label>
-              )}
-            </div>
-            {claimsError && (
-              <p className="program-notice">
-                Riwayat pemakaian belum tersedia. Tautan lama dikunci sementara.
-              </p>
-            )}
-            {groups.platform !== "none" &&
-              activeBuckets.map((bucket) => {
-                const lastClaimed = Math.max(
-                  -1,
-                  ...claims
-                    .filter((claim) => claim.group_bucket === bucket)
-                    .map((claim) => claim.group_index),
-                );
-                return (
-                  <section className="space-y-3" key={bucket}>
-                    <div className="program-section-heading">
-                      <h3>
-                        {
-                          {
-                            general_groups: "Grup umum",
-                            ikhwan_groups: "Grup ikhwan",
-                            akhwat_groups: "Grup akhwat",
-                          }[bucket]
-                        }
-                      </h3>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          groupChange({
-                            [bucket]: [
-                              ...groups[bucket],
-                              { name: "", link: "", click_limit: 500 },
-                            ],
-                          })
-                        }
-                      >
-                        <Plus size={14} />
-                        Tambah tautan
-                      </Button>
-                    </div>
-                    {!groups[bucket].length && (
-                      <p className="text-sm text-muted-foreground">
-                        Belum ada tautan grup.
-                      </p>
-                    )}
-                    {groups[bucket].map((group, index) => {
-                      const used = claims.filter(
-                        (claim) =>
-                          claim.group_bucket === bucket &&
-                          claim.group_index === index,
-                      ).length;
-                      return (
-                        <article className="admission-group-card" key={index}>
-                          <header>
-                            <strong>Tautan {index + 1}</strong>
-                            <span>
-                              {claimsError ? "—" : used} /{" "}
-                              {group.click_limit ? group.click_limit : "∞"}{" "}
-                              pemakaian
-                            </span>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              disabled={index <= lastClaimed || claimsError}
-                              aria-label={`Hapus tautan ${{ general_groups: "grup umum", ikhwan_groups: "grup ikhwan", akhwat_groups: "grup akhwat" }[bucket]} ${index + 1}`}
-                              onClick={() =>
-                                groupChange({
-                                  [bucket]: groups[bucket].filter(
-                                    (_, i) => i !== index,
-                                  ),
-                                })
-                              }
-                            >
-                              <Trash2 size={15} />
-                            </Button>
-                          </header>
-                          <div className="admission-form-grid-fields">
-                            <label>
-                              Nama grup
-                              <Input
-                                value={group.name}
-                                onChange={(event) =>
-                                  changeGroup(bucket, index, {
-                                    name: event.target.value,
-                                  })
-                                }
-                              />
-                            </label>
-                            <label>
-                              Batas pemakaian
-                              <Input
-                                type="number"
-                                min={0}
-                                max={999999999}
-                                value={group.click_limit ?? 500}
-                                onChange={(event) =>
-                                  changeGroup(bucket, index, {
-                                    click_limit:
-                                      event.target.value === ""
-                                        ? 0
-                                        : Number(event.target.value),
-                                  })
-                                }
-                              />
-                            </label>
-                            <label className="admission-field-wide">
-                              Tautan undangan
-                              <Input
-                                type="url"
-                                value={group.link}
-                                disabled={used > 0 || claimsError}
-                                onChange={(event) =>
-                                  changeGroup(bucket, index, {
-                                    link: event.target.value,
-                                  })
-                                }
-                                placeholder="https://…"
-                              />
-                            </label>
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            {used
-                              ? "Tautan sudah dipakai. Tambahkan tautan baru untuk pengganti."
-                              : "0 = tanpa batas. Tautan berikutnya dipakai setelah batas tercapai."}
-                          </p>
-                        </article>
-                      );
-                    })}
-                  </section>
-                );
-              })}
-            {groups.platform === "none" && (
-              <p className="admission-empty">
-                Undangan grup tidak ditampilkan kepada pendaftar.
-              </p>
-            )}
-          </div>
-        )}
-        {discardConfirm && (
-          <div className="admission-remove-confirm" role="alert">
-            <p>Buang draf lokal dan muat pengaturan dari server?</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDiscardConfirm(false)}
-            >
-              Batal
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                setDiscardConfirm(false);
-                resetDraft();
-              }}
-            >
-              Buang draf lokal
-            </Button>
-          </div>
-        )}
+        <div className="admission-editor-heading">
+          <h3 ref={stepHeading} tabIndex={-1} aria-describedby={error ? "admission-step-error" : undefined}>{admissionEditorSteps[step]}</h3>
+          <p>{stepNotes[step]}</p>
+        </div>
+        {error && <div id="admission-step-error" className="program-error flex flex-wrap items-center justify-between gap-2" role="alert">
+          <span>{error}</span>
+          {/muat ulang/i.test(error) && <Button type="button" variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>Muat ulang versi server</Button>}
+        </div>}
+        {step === 0 && <AdmissionSettingsFields draft={draft} update={change} />}
+        {step === 1 && <AdmissionQuestionsFields draft={draft} update={change} />}
+        {step === 2 && <AdmissionGroupsFields draft={draft} update={change} usage={usage} savedGroups={editor.savedDraft.group_settings}
+          usageUnavailable={claimsError} onRetry={() => setReload((value) => value + 1)} />}
         {step === 3 && (
-          <div className="admission-form-review">
-            <section className="program-review">
-              <h3>{draft.title}</h3>
-              <dl>
-                <div>
-                  <dt>Mode</dt>
-                  <dd>
-                    {draft.direct ? "Daftar langsung" : "Formulir & review"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Status formulir</dt>
-                  <dd>
-                    {draft.direct
-                      ? "Draf"
-                      : { draft: "Draf", active: "Aktif", archived: "Arsip" }[
-                          draft.status
-                        ]}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Periode</dt>
-                  <dd>
-                    {draft.registration_open_at
-                      ? new Date(draft.registration_open_at).toLocaleString(
-                          "id-ID",
-                        )
-                      : "Tanpa batas awal"}{" "}
-                    →{" "}
-                    {draft.registration_close_at
-                      ? new Date(draft.registration_close_at).toLocaleString(
-                          "id-ID",
-                        )
-                      : "Tanpa batas akhir"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Pertanyaan</dt>
-                  <dd>{draft.fields.length} tambahan</dd>
-                </div>
-                <div>
-                  <dt>Grup</dt>
-                  <dd>
-                    {groups.platform === "none"
-                      ? "Tanpa grup"
-                      : groups.platform}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-            {draft.fields.length > 0 && (
-              <details className="program-disclosure">
-                <summary>Lihat pertanyaan</summary>
-                <ol className="p-4 space-y-3">
-                  {draft.fields.map((field, index) => (
-                    <li key={field.field_key}>
-                      <strong className="text-sm">
-                        {index + 1}. {field.label || "Belum diberi judul"}
-                        {field.is_required ? " *" : ""}
-                      </strong>
-                      {field.field_type === "select" && (
-                        <p className="text-sm text-muted-foreground">
-                          {field.options_json?.join(" · ")}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              </details>
-            )}
-          </div>
+          <>
+            {reviewIssues && <div className="program-notice flex flex-wrap items-center justify-between gap-2">
+              <span>{reviewIssues.message}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => showStep(reviewIssues.step, reviewIssues.message)}>Perbaiki isian</Button>
+            </div>}
+            {replacesActive && <p className="program-notice">Menyimpan perubahan akan mengarsipkan formulir aktif sebelumnya dalam program ini.</p>}
+            <AdmissionDraftReview draft={draft} goTo={goToStep} />
+          </>
         )}
-        <div className="wizard-footer">
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              disabled={step === 0}
-              onClick={() => {
-                setStep((value) => value - 1);
-                setError("");
-                setRemoveQuestion(null);
-              }}
-            >
-              Kembali
-            </Button>
-            {dirty && (
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setRemoveQuestion(null);
-                  setMessage("");
-                  setError("");
-                  setDiscardConfirm(true);
-                }}
-              >
-                Buang draf
-              </Button>
-            )}
-          </div>
-          <span className="text-xs text-muted-foreground">
-            {step + 1} / {steps.length}
-          </span>
-          <Button
-            disabled={step === 3 && !dirty && !!draft.id}
-            onClick={() => {
-              setRemoveQuestion(null);
-              if (step < 3) {
-                setStep((value) => value + 1);
-                setError("");
-              } else void save();
-            }}
-          >
-            {busy
-              ? "Menyimpan…"
-              : step === 3
-                ? dirty || !draft.id
-                  ? "Simpan pengaturan"
-                  : "Tersimpan"
-                : "Lanjut"}
+        <div className="admission-editor-footer">
+          {step > 0 && <Button type="button" variant="outline" onClick={() => goToStep((step - 1) as AdmissionEditorStep)}>Kembali</Button>}
+          <span>Langkah {step + 1} dari {admissionEditorSteps.length}</span>
+          <Button type="button" disabled={busy || (step === 3 && (stale || (!dirty && Boolean(draft.id))))}
+            onClick={() => step === 3 ? void save() : goToStep((step + 1) as AdmissionEditorStep)}>
+            {busy ? "Menyimpan…" : step === 3 ? "Simpan pengaturan" : `Lanjut ke ${admissionEditorSteps[step + 1].toLowerCase()}`}
           </Button>
         </div>
       </fieldset>

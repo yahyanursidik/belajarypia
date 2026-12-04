@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
@@ -22,15 +22,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import type { Lesson } from "../../lib/academic";
 import type { GradingRubricItem, GraduationSettings, Program } from "../../lib/organization";
 import { ProgramDialog } from "../../components/programs/ProgramDialog";
-import { summarizeProgramLearning } from "../../lib/programLearningReport";
+import { roundLearningScore, summarizeProgramLearning, type ReportProgress } from "../../lib/programLearningReport";
 import { supabase } from "../../lib/supabase";
+import { teachingRows } from "../../lib/teacherData";
 
 type ProgramGraduationSectionProps = {
   program: Program;
   lessons: Lesson[];
+  canManage: boolean;
+  returnTo: string;
   onProgramUpdated: (program: Program) => void;
 };
 
@@ -49,13 +53,6 @@ type EnrollmentRow = {
   };
 };
 
-type ProgressRow = {
-  enrollment_id: string;
-  lesson_id: string;
-  status: string;
-  score: number | null;
-};
-
 type GraduationResultRow = {
   enrollment_id: string;
   final_score: number | null;
@@ -69,12 +66,10 @@ type Candidate = EnrollmentRow & {
   completionPercent: number;
   finalScore: number;
   scoreAvailable:boolean;
-  allAssessmentsPassed: boolean;
-  paymentCleared: boolean;
+  pendingReasons: string[];
   eligible: boolean;
   graduated: boolean;
   predicate: string;
-  result?: GraduationResultRow;
 };
 
 const defaultSettings: GraduationSettings = {
@@ -94,7 +89,8 @@ const defaultRubric: GradingRubricItem[] = [
 
 function isMissingGraduationSchema(message?: string | null) {
   const value = message?.toLowerCase() ?? "";
-  return value.includes("program_graduation_results") || value.includes("graduation_settings") || value.includes("finalize_program_graduation") || value.includes("schema cache");
+  return /schema cache|does not exist|could not find/.test(value) &&
+    /program_graduation_results|graduation_settings|finalize_program_graduation/.test(value);
 }
 
 function rubricErrors(rubric: GradingRubricItem[]) {
@@ -103,10 +99,10 @@ function rubricErrors(rubric: GradingRubricItem[]) {
   const sorted = [...rubric].sort((first, second) => first.min_score - second.min_score);
   sorted.forEach((item, index) => {
     if (!item.label.trim()) errors.push(`Predikat baris ${index + 1} belum diberi nama.`);
-    if (item.min_score < 0 || item.max_score > 100 || item.min_score > item.max_score) errors.push(`Rentang baris ${index + 1} harus berada antara 0-100 dan nilai minimum tidak boleh melebihi maksimum.`);
+    if (!Number.isFinite(item.min_score) || !Number.isFinite(item.max_score) || item.min_score < 0 || item.max_score > 100 || item.min_score > item.max_score) errors.push(`Periksa nilai minimum dan maksimum pada rentang ${index + 1}.`);
     const previous = sorted[index - 1];
     if (previous && item.min_score <= previous.max_score) errors.push(`Rentang ${previous.label || index} dan ${item.label || index + 1} saling tumpang tindih.`);
-    if (previous && item.min_score - previous.max_score > 0.11) errors.push(`Ada celah nilai antara ${previous.max_score} dan ${item.min_score}.`);
+    if (previous && item.min_score - previous.max_score > 0.010000001) errors.push(`Ada celah nilai antara ${previous.max_score} dan ${item.min_score}.`);
   });
   if (sorted[0]?.min_score !== 0) errors.push("Rubrik harus dimulai dari nilai 0.");
   if (sorted.at(-1)?.max_score !== 100) errors.push("Rubrik harus berakhir pada nilai 100.");
@@ -121,14 +117,15 @@ function percentage(value: number) {
   return `${Math.round(value)}%`;
 }
 
-export function ProgramGraduationSection({ program, lessons, onProgramUpdated }: ProgramGraduationSectionProps) {
+export function ProgramGraduationSection({ program, lessons, canManage, returnTo, onProgramUpdated }: ProgramGraduationSectionProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const basePath = location.pathname.startsWith("/system") ? "/system" : "/admin";
   const [settings, setSettings] = useState<GraduationSettings>({ ...defaultSettings, ...(program.graduation_settings ?? {}) });
   const [rubric, setRubric] = useState<GradingRubricItem[]>(program.grading_rubric?.length ? program.grading_rubric : defaultRubric);
   const [enrollments, setEnrollments] = useState<EnrollmentRow[]>([]);
-  const [progressRows, setProgressRows] = useState<ProgressRow[]>([]);
+  const [progressByEnrollment, setProgressByEnrollment] = useState<Map<string, ReportProgress[]>>(new Map());
+  const request = useRef<AbortController | null>(null);
   const [results, setResults] = useState<GraduationResultRow[]>([]);
   const [loadError,setLoadError]=useState(false);
   const [confirmation,setConfirmation]=useState<Candidate|null>(null);
@@ -148,77 +145,61 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
   }, [program]);
 
   const loadCandidates = useCallback(async () => {
-    setIsLoading(true);setLoadError(false);setProgressRows([]);setResults([]);
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setIsLoading(true);
+    setLoadError(false);
     setFeedback(null);
-    const enrollmentResult = await supabase
-      .from("enrollments")
-      .select(`
-        id, enrollment_number, enrollment_status, payment_status, participant_id,
-        participants!inner (id, display_name, global_participant_number,status, profiles(email))
-      `)
-      .eq("program_id", program.id)
-      .neq("enrollment_status", "cancelled")
-      .order("created_at", { ascending: false });
-
-    if (enrollmentResult.error) {
-      setEnrollments([]);setLoadError(true);
-      setFeedback({ type: "error", message: `Peserta kelulusan gagal dimuat: ${enrollmentResult.error.message}` });
-      setIsLoading(false);
-      return;
-    }
-
-    const rows = (enrollmentResult.data ?? []) as unknown as EnrollmentRow[];
-    setEnrollments(rows);
-    if (rows.length === 0) {
-      setProgressRows([]);
-      setResults([]);
-      setIsLoading(false);
-      return;
-    }
-
-    const enrollmentIds = rows.map((row) => row.id);
-    const fetchProgress = async () => {
-      const data:ProgressRow[]=[];
-      for(let start=0;start<enrollmentIds.length;start+=100){
-        const ids=enrollmentIds.slice(start,start+100);
-        for(let offset=0;;offset+=500){
-          const result=await supabase.from("lesson_progresses").select("enrollment_id,lesson_id,status,score,updated_at").in("enrollment_id",ids).order("id").range(offset,offset+499);
-          if(result.error)return {data:null,error:result.error};
-          data.push(...(result.data??[]) as ProgressRow[]);
-          if((result.data?.length??0)<500)break;
+    try {
+      const rows = await teachingRows<EnrollmentRow>((offset) =>
+        supabase.from("enrollments").select(
+          "id,enrollment_number,enrollment_status,payment_status,participant_id,participants!inner(id,display_name,global_participant_number,status,profiles(email))",
+        ).eq("program_id", program.id).neq("enrollment_status", "cancelled")
+          .order("created_at", { ascending: false }).order("id").range(offset, offset + 499).abortSignal(signal),
+      );
+      const fetchProgress = async () => {
+        const progress = new Map<string, ReportProgress[]>();
+        for (let start = 0; start < rows.length; start += 100) {
+          const ids = rows.slice(start, start + 100).map((row) => row.id);
+          const batch = await teachingRows<ReportProgress & { enrollment_id: string }>((offset) =>
+            supabase.from("lesson_progresses").select("enrollment_id,lesson_id,status,score,updated_at")
+              .in("enrollment_id", ids).order("id").range(offset, offset + 499).abortSignal(signal),
+          );
+          for (const item of batch) {
+            const group = progress.get(item.enrollment_id) ?? [];
+            group.push(item);
+            progress.set(item.enrollment_id, group);
+          }
         }
-      }
-      return {data,error:null};
-    };
-    const [progressResult, graduationResult] = await Promise.all([
-      fetchProgress(),
-      supabase.from("program_graduation_results").select("enrollment_id, final_score, completion_percent, predicate, status, decided_at").eq("program_id", program.id),
-    ]);
-
-    if (progressResult.error) {
-      setLoadError(true);
-      setFeedback({ type: "error", message: `Progres peserta gagal dimuat: ${progressResult.error.message}` });
-    } else {
-      setProgressRows((progressResult.data ?? []) as ProgressRow[]);
-    }
-
-    if (graduationResult.error) {
-      setLoadError(true);
-      if (isMissingGraduationSchema(graduationResult.error.message)) {
-        setSchemaReady(false);
-        setResults([]);
-      } else {
-        setFeedback({ type: "error", message: `Hasil kelulusan gagal dimuat: ${graduationResult.error.message}` });
-      }
-    } else {
+        return progress;
+      };
+      const [progress, storedResults] = await Promise.all([
+        fetchProgress(),
+        teachingRows<GraduationResultRow>((offset) => supabase.from("program_graduation_results")
+          .select("enrollment_id,final_score,completion_percent,predicate,status,decided_at")
+          .eq("program_id", program.id).order("enrollment_id").range(offset, offset + 499).abortSignal(signal)),
+      ]);
+      if (signal.aborted) return;
+      setEnrollments(rows);
+      setProgressByEnrollment(progress);
+      setResults(storedResults);
       setSchemaReady(true);
-      setResults((graduationResult.data ?? []) as GraduationResultRow[]);
+    } catch (error) {
+      if (signal.aborted) return;
+      const missingSchema = isMissingGraduationSchema((error as { message?: string }).message);
+      setLoadError(true);
+      setSchemaReady(!missingSchema);
+      if (!missingSchema) setFeedback({ type: "error", message: "Antrean kelulusan belum dapat dimuat." });
+    } finally {
+      if (!signal.aborted) setIsLoading(false);
     }
-    setIsLoading(false);
   }, [program.id]);
 
   useEffect(() => {
     void loadCandidates();
+    return () => request.current?.abort();
   }, [loadCandidates]);
 
   const validationErrors = useMemo(() => rubricErrors(rubric), [rubric]);
@@ -230,36 +211,45 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
     const resultMap = new Map(results.map((result) => [result.enrollment_id, result]));
     const assessmentLessons = lessons.filter(lesson=>lesson.visibility_status==='published'&&(lesson.lesson_type==='quiz'||lesson.lesson_type==='exam'));
     return enrollments.map((enrollment) => {
-      const enrollmentProgress = progressRows.filter((row) => row.enrollment_id === enrollment.id);
       const result = resultMap.get(enrollment.id);
-      const learning=summarizeProgramLearning(lessons,enrollmentProgress);
-      const completionPercent=learning.percent;
-      const savedScore = result?.status === 'graduated' && result.final_score !== null && Number.isFinite(Number(result.final_score)) ? Number(result.final_score) : null;
-      const finalScore=savedScore??learning.averageScore??(assessmentLessons.length?0:completionPercent);
-      const scoreAvailable=savedScore!==null||learning.averageScore!==null||assessmentLessons.length===0;
-      const allAssessmentsPassed=assessmentLessons.every(lesson=>{const progress=learning.latest.get(lesson.id);return Boolean(progress&&progress.status==='completed'&&progress.score!==null&&Number.isFinite(Number(progress.score))&&Number(progress.score)>=Number(lesson.passing_grade??settings.minimum_final_score));});
+      const finalized = result?.status === "graduated";
+      const learning = summarizeProgramLearning(lessons, progressByEnrollment.get(enrollment.id) ?? []);
+      const completionPercent = finalized ? Number(result.completion_percent) : roundLearningScore(learning.percent);
+      const savedScore = finalized && result.final_score !== null && Number.isFinite(Number(result.final_score)) ? Number(result.final_score) : null;
+      const finalScore = savedScore ?? roundLearningScore(learning.averageScore ?? (assessmentLessons.length ? 0 : completionPercent));
+      const scoreAvailable = savedScore !== null || learning.averageScore !== null || (learning.total > 0 && assessmentLessons.length === 0);
+      const allAssessmentsPassed = assessmentLessons.every((lesson) => {
+        const progress = learning.latest.get(lesson.id);
+        return progress?.status === "completed" && progress.score !== null &&
+          Number(progress.score) >= (lesson.passing_grade ?? settings.minimum_final_score) && Number(progress.score) <= 100;
+      });
       const paymentCleared = ["not_required", "paid", "verified", "completed"].includes(enrollment.payment_status);
-      const graduated = result?.status === "graduated" || enrollment.enrollment_status === "completed";
-      const eligible = !graduated && learning.total>0 && (assessmentLessons.length===0||learning.scoredAssessments>0) && enrollment.enrollment_status==='active' && enrollment.participants.status==='active'
-        && completionPercent >= settings.minimum_completion_percent
-        && finalScore >= settings.minimum_final_score
-        && (!settings.require_all_assessments_passed || allAssessmentsPassed)
-        && (!settings.require_payment_clearance || paymentCleared);
+      const graduated = finalized || enrollment.enrollment_status === "completed";
+      const predicate = (finalized ? result.predicate : null) ?? (scoreAvailable ? getPredicate(finalScore, rubric) : "—");
+      const pendingReasons: string[] = [];
+      if (!graduated) {
+        if (enrollment.enrollment_status !== "active" || enrollment.participants.status !== "active") pendingReasons.push("Peserta atau kepesertaan belum aktif");
+        if (!learning.total) pendingReasons.push("Belum ada materi terbit");
+        else if (completionPercent < settings.minimum_completion_percent) pendingReasons.push(`Progres perlu mencapai ${settings.minimum_completion_percent}%`);
+        if (assessmentLessons.length && !learning.scoredAssessments) pendingReasons.push("Evaluasi belum dinilai");
+        else if (scoreAvailable && finalScore < settings.minimum_final_score) pendingReasons.push(`Nilai minimum ${settings.minimum_final_score}`);
+        if (settings.require_all_assessments_passed && !allAssessmentsPassed) pendingReasons.push("Masih ada evaluasi yang belum lulus");
+        if (settings.require_payment_clearance && !paymentCleared) pendingReasons.push("Administrasi belum tuntas");
+        if (scoreAvailable && !rubric.some((item) => item.label.trim() && finalScore >= item.min_score && finalScore <= item.max_score)) pendingReasons.push("Nilai belum tercakup dalam rubrik");
+      }
 
       return {
         ...enrollment,
         completionPercent,
         finalScore,
         scoreAvailable,
-        allAssessmentsPassed,
-        paymentCleared,
-        eligible,
+        pendingReasons,
+        eligible: !graduated && pendingReasons.length === 0,
         graduated,
-        predicate: (result?.status==='graduated'?result.predicate:null) ?? (scoreAvailable?getPredicate(finalScore,rubric):'—'),
-        result,
+        predicate,
       };
     });
-  }, [enrollments, lessons, progressRows, results, rubric, settings]);
+  }, [enrollments, lessons, progressByEnrollment, results, rubric, settings]);
 
   const filteredCandidates = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -288,6 +278,7 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
   }), [candidates]);
 
   const saveCriteria = async () => {
+    if (!canManage || isSaving) return;
     if (validationErrors.length > 0) {
       setFeedback({ type: "error", message: validationErrors[0] });
       return;
@@ -304,7 +295,7 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
       .from("programs")
       .update({ grading_rubric: normalizedRubric, graduation_settings: settings })
       .eq("id", program.id)
-      .select("*")
+      .select("*,units(code,name)")
       .single();
     if (error || !data) {
       const migrationHint = isMissingGraduationSchema(error?.message) ? " Hubungi pengelola sistem untuk mengaktifkan kelulusan." : "";
@@ -319,7 +310,7 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
   };
 
   const finalizeGraduation = async (candidate: Candidate) => {
-    if (!candidate.eligible || !schemaReady || hasChanges || loadError || isLoading) return;
+    if (!canManage || !candidate.eligible || !schemaReady || hasChanges || loadError || isLoading || processingEnrollmentId) return;
     setProcessingEnrollmentId(candidate.id);
     setFeedback(null);
     const { error } = await supabase.rpc("finalize_program_graduation", {
@@ -380,7 +371,7 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
         })}
       </div>
 
-      <details className="program-criteria" open={!program.grading_rubric?.length}><summary>Kriteria & predikat {hasChanges&&<span>Belum disimpan</span>}</summary>
+      {canManage ? <details className="program-criteria" open={!program.grading_rubric?.length}><summary>Kriteria &amp; predikat {hasChanges&&<span>Belum disimpan</span>}</summary>
       <div className="grid gap-6 xl:grid-cols-[340px_minmax(0,1fr)] mt-4">
         <Card>
           <CardHeader className="border-b">
@@ -389,12 +380,12 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
           </CardHeader>
           <CardContent className="space-y-4 p-5">
             <div className="space-y-2">
-              <label className="text-sm font-semibold">Nilai Akhir Minimum</label>
-              <Input type="number" min="0" max="100" value={settings.minimum_final_score} onChange={(event) => setSettings((current) => ({ ...current, minimum_final_score: Number(event.target.value) }))} />
+              <label className="text-sm font-semibold" htmlFor="graduation-min-score">Nilai akhir minimum</label>
+              <Input id="graduation-min-score" type="number" min="0" max="100" value={settings.minimum_final_score} onChange={(event) => setSettings((current) => ({ ...current, minimum_final_score: Number(event.target.value) }))} />
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-semibold">Progres Materi Minimum (%)</label>
-              <Input type="number" min="0" max="100" value={settings.minimum_completion_percent} onChange={(event) => setSettings((current) => ({ ...current, minimum_completion_percent: Number(event.target.value) }))} />
+              <label className="text-sm font-semibold" htmlFor="graduation-min-progress">Progres materi minimum (%)</label>
+              <Input id="graduation-min-progress" type="number" min="0" max="100" value={settings.minimum_completion_percent} onChange={(event) => setSettings((current) => ({ ...current, minimum_completion_percent: Number(event.target.value) }))} />
             </div>
             <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3">
               <input type="checkbox" className="mt-1" checked={settings.require_all_assessments_passed} onChange={(event) => setSettings((current) => ({ ...current, require_all_assessments_passed: event.target.checked }))} />
@@ -422,10 +413,10 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
           </CardHeader>
           <CardContent className="space-y-3 p-5">
             {rubric.map((item, index) => (
-              <div key={index} className="grid gap-3 rounded-lg border bg-muted/15 p-3 sm:grid-cols-[100px_100px_minmax(0,1fr)_36px] sm:items-end">
-                <div className="space-y-1"><label className="text-xs font-semibold">Minimum</label><Input type="number" min="0" max="100" step="0.01" value={item.min_score} onChange={(event) => updateRubric(index, "min_score", event.target.value)} /></div>
-                <div className="space-y-1"><label className="text-xs font-semibold">Maksimum</label><Input type="number" min="0" max="100" step="0.01" value={item.max_score} onChange={(event) => updateRubric(index, "max_score", event.target.value)} /></div>
-                <div className="space-y-1"><label className="text-xs font-semibold">Predikat</label><Input value={item.label} onChange={(event) => updateRubric(index, "label", event.target.value)} placeholder="Contoh: Mumtaz" /></div>
+              <div key={index} className="program-rubric-row">
+                <label className="space-y-1 text-xs font-semibold">Minimum<Input aria-label={`Minimum rentang ${index + 1}`} type="number" min="0" max="100" step="0.01" value={item.min_score} onChange={(event) => updateRubric(index, "min_score", event.target.value)} /></label>
+                <label className="space-y-1 text-xs font-semibold">Maksimum<Input aria-label={`Maksimum rentang ${index + 1}`} type="number" min="0" max="100" step="0.01" value={item.max_score} onChange={(event) => updateRubric(index, "max_score", event.target.value)} /></label>
+                <label className="space-y-1 text-xs font-semibold">Predikat<Input aria-label={`Predikat rentang ${index + 1}`} value={item.label} onChange={(event) => updateRubric(index, "label", event.target.value)} placeholder="Contoh: Mumtaz" /></label>
                 <Button type="button" variant="ghost" className="h-9 w-9 p-0 text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => setRubric((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Hapus rentang ${index + 1}`}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -442,21 +433,21 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
         </Card>
       </div>
 
-      <div className="flex justify-end">
+      <div className="mt-4 flex justify-end">
         <Button type="button" onClick={() => void saveCriteria()} disabled={isSaving || !hasChanges || validationErrors.length > 0}>
           <Save className="mr-2 h-4 w-4" />
           {isSaving ? "Menyimpan..." : "Simpan Kriteria Kelulusan"}
         </Button>
       </div>
 
-      </details>
-      {hasChanges&&<p className="program-notice" role="status">Simpan kriteria sebelum menetapkan kelulusan.</p>}
-      {program.feature_flags.use_certificate&&<div className="program-section-heading"><span className="text-sm">Penerbitan sertifikat mengikuti pemeriksaan kelayakan.</span><Button variant="outline" onClick={()=>navigate(`${basePath}/sertifikat/kelayakan?program=${program.id}`)}>Cek sertifikat</Button></div>}
+      </details> : <div className="program-panel"><h3>Kriteria kelulusan</h3><p className="mt-1 text-sm text-muted-foreground">Nilai minimum {settings.minimum_final_score} · Progres minimum {settings.minimum_completion_percent}%.</p></div>}
+      {canManage && hasChanges && <p className="program-notice" role="status">Simpan kriteria sebelum menetapkan kelulusan.</p>}
+      {canManage && program.feature_flags?.use_certificate && <div className="program-section-heading"><span className="text-sm">Penerbitan sertifikat mengikuti pemeriksaan kelayakan.</span><Button variant="outline" onClick={()=>navigate(`${basePath}/sertifikat/kelayakan?program=${program.id}`)}>Cek sertifikat</Button></div>}
       <Card>
         <CardHeader className="border-b">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
             <div>
-              <CardTitle className="flex items-center gap-2 text-lg"><Award className="h-5 w-5 text-primary" /> Antrean Penetapan Kelulusan</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-lg"><Award className="h-5 w-5 text-primary" /> Status kelulusan peserta</CardTitle>
               <CardDescription>Progres dan nilai dihitung dari aktivitas pembelajaran terbaru.</CardDescription>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={() => void loadCandidates()} disabled={isLoading}>
@@ -468,34 +459,61 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
           <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="relative w-full lg:max-w-md">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input className="pl-9" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Cari nama, nomor peserta, atau email" />
+              <Input type="search" aria-label="Cari peserta kelulusan" className="pl-9" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Cari nama, nomor peserta, atau email" />
             </div>
             <div className="flex flex-wrap gap-2">
               {(["all", "eligible", "review", "graduated"] as const).map((status) => (
-                <Button key={status} type="button" size="sm" variant={statusFilter === status ? "default" : "outline"} onClick={() => setStatusFilter(status)}>
+                <Button key={status} type="button" size="sm" aria-pressed={statusFilter === status} variant={statusFilter === status ? "default" : "outline"} onClick={() => setStatusFilter(status)}>
                   {{ all: "Semua", eligible: "Siap Lulus", review: "Perlu Tinjauan", graduated: "Lulus" }[status]}
                 </Button>
               ))}
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[840px] text-left text-sm">
-              <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
-                <tr><th className="px-4 py-3">Peserta</th><th className="px-4 py-3">Progres</th><th className="px-4 py-3">Nilai & Predikat</th><th className="px-4 py-3">Kelayakan</th><th className="px-4 py-3 text-right">Aksi</th></tr>
+          <div className="table-wrap program-responsive-table program-graduation-table">
+            <table className="data-table" aria-label="Kelayakan peserta">
+              <thead>
+                <tr>
+                  <th scope="col">Peserta</th><th scope="col">Progres</th><th scope="col">Nilai &amp; predikat</th><th scope="col">Kelayakan</th>
+                  {canManage && <th scope="col">Aksi</th>}
+                </tr>
               </thead>
-              <tbody className="divide-y">
+              <tbody>
                 {isLoading ? (
-                  <tr><td colSpan={5} className="px-4 py-12 text-center text-muted-foreground"><Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin" />Memuat antrean kelulusan...</td></tr>
+                  <tr><td colSpan={canManage ? 5 : 4} className="px-4 py-12 text-center text-muted-foreground" role="status"><Loader2 className="mx-auto mb-2 h-6 w-6 motion-safe:animate-spin" aria-hidden="true" />Memuat antrean kelulusan…</td></tr>
+                ) : loadError ? (
+                  <tr><td colSpan={canManage ? 5 : 4} className="px-4 py-4"><Button variant="outline" onClick={() => void loadCandidates()}>Coba lagi</Button></td></tr>
                 ) : pagedCandidates.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">Tidak ada peserta sesuai pencarian dan filter.</td></tr>
+                  <tr><td colSpan={canManage ? 5 : 4} className="px-4 py-12 text-center text-muted-foreground">{candidates.length ? "Tidak ada peserta yang sesuai dengan pencarian." : "Belum ada peserta untuk ditinjau."}</td></tr>
                 ) : pagedCandidates.map((candidate) => (
-                  <tr key={candidate.id} className="hover:bg-muted/25">
-                    <td className="px-4 py-4"><p className="font-semibold text-foreground">{candidate.participants.display_name}</p><p className="mt-1 font-mono text-xs text-muted-foreground">{candidate.enrollment_number}</p></td>
-                    <td className="px-4 py-4"><div className="flex items-center gap-2"><div className="h-2 w-24 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${Math.min(100, candidate.completionPercent)}%` }} /></div><span className="font-semibold">{percentage(candidate.completionPercent)}</span></div><p className="mt-1 text-xs text-muted-foreground">materi selesai</p></td>
-                    <td className="px-4 py-4"><p className="font-semibold">{candidate.scoreAvailable?candidate.finalScore.toFixed(1):'Belum dinilai'}</p><p className="text-xs text-muted-foreground">{candidate.predicate}</p></td>
-                    <td className="px-4 py-4">{candidate.graduated ? <Badge className="bg-blue-600">Lulus</Badge> : candidate.eligible ? <Badge className="bg-emerald-600">Siap Diluluskan</Badge> : <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">Perlu Tinjauan</Badge>}</td>
-                    <td className="px-4 py-4"><div className="flex justify-end gap-2"><Button type="button" variant="outline" size="sm" className="h-9 w-9 p-0" onClick={() => navigate(`${basePath}/peserta/${candidate.participants.id}?tab=academic`)} aria-label={`Detail ${candidate.participants.display_name}`}><Eye className="h-4 w-4" /></Button>{candidate.eligible ? <Button type="button" size="sm" onClick={() => setConfirmation(candidate)} disabled={!schemaReady || loadError || hasChanges || isLoading || processingEnrollmentId === candidate.id}>{processingEnrollmentId === candidate.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <GraduationCap className="mr-2 h-4 w-4" />}Tetapkan Lulus</Button> : null}</div></td>
+                  <tr key={candidate.id}>
+                    <td data-label="Peserta">
+                      <p className="font-semibold">{candidate.participants.display_name}</p>
+                      <p className="text-xs text-muted-foreground">{candidate.enrollment_number}</p>
+                    </td>
+                    <td data-label="Progres">
+                      <Progress value={candidate.completionPercent} className="w-20" aria-label={"Progres " + candidate.participants.display_name} />
+                      <p className="mt-1 text-sm">{percentage(candidate.completionPercent)} selesai</p>
+                    </td>
+                    <td data-label="Nilai dan predikat">
+                      <p className="font-semibold">{candidate.scoreAvailable ? candidate.finalScore.toFixed(2) : "Belum dinilai"}</p>
+                      <p className="text-xs text-muted-foreground">{candidate.predicate}</p>
+                    </td>
+                    <td data-label="Kelayakan">
+                      {candidate.graduated ? <Badge className="bg-blue-700">Lulus</Badge> :
+                        candidate.eligible ? <Badge className="bg-emerald-700">Siap ditetapkan</Badge> : <>
+                          <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-900">Perlu tinjauan</Badge>
+                          <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                            {candidate.pendingReasons.map((reason) => <li key={reason}>{reason}</li>)}
+                          </ul>
+                        </>}
+                    </td>
+                    {canManage && <td data-label="Aksi"><div className="program-workspace-actions">
+                      <Button type="button" variant="outline" size="icon" onClick={() => navigate(`${basePath}/peserta/${candidate.participants.id}?${new URLSearchParams({ tab: "academic", returnTo })}`)}
+                        aria-label={"Detail " + candidate.participants.display_name}><Eye size={16} /></Button>
+                      {candidate.eligible && <Button type="button" size="sm" onClick={() => setConfirmation(candidate)}
+                        disabled={!schemaReady || hasChanges || Boolean(processingEnrollmentId)}>Tetapkan lulus</Button>}
+                    </div></td>}
                   </tr>
                 ))}
               </tbody>
@@ -504,7 +522,11 @@ export function ProgramGraduationSection({ program, lessons, onProgramUpdated }:
 
           <div className="flex flex-col gap-3 border-t p-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted-foreground">Menampilkan {pagedCandidates.length} dari {filteredCandidates.length} peserta.</p>
-            <div className="flex items-center gap-2"><Button type="button" variant="outline" size="sm" className="h-9 w-9 p-0" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page === 1}><ChevronLeft className="h-4 w-4" /></Button><span className="min-w-20 text-center text-xs font-semibold">{page} / {totalPages}</span><Button type="button" variant="outline" size="sm" className="h-9 w-9 p-0" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={page === totalPages}><ChevronRight className="h-4 w-4" /></Button></div>
+            <nav className="program-workspace-actions" aria-label="Halaman kelulusan">
+              <Button type="button" variant="outline" size="icon" aria-label="Halaman sebelumnya" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={isLoading || loadError || page === 1}><ChevronLeft size={16} /></Button>
+              <span className="text-xs font-semibold" aria-live="polite">{page} / {totalPages}</span>
+              <Button type="button" variant="outline" size="icon" aria-label="Halaman berikutnya" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={isLoading || loadError || page >= totalPages}><ChevronRight size={16} /></Button>
+            </nav>
           </div>
         </CardContent>
       </Card>
