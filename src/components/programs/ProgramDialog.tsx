@@ -1,24 +1,30 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Dialog } from "../ui/dialog";
 
 export function ProgramDialog({
   title,
+  description,
   children,
   onClose,
   busy,
   error,
   wide = false,
+  initialFocus,
 }: {
   title: string;
+  description?: string;
   children: ReactNode;
   onClose: () => void;
   busy: boolean;
   error?: string | null;
   wide?: boolean;
+  initialFocus?: RefObject<HTMLElement | null>;
 }) {
   return (
     <Dialog
       title={title}
+      description={description}
+      initialFocus={initialFocus}
       onClose={onClose}
       busy={busy}
       className={

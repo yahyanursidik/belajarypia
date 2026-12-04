@@ -57,6 +57,30 @@ export type FormDraft = {
   fields: AdmissionField[];
   group_settings: GroupSettings;
 };
+export const admissionEditorSteps = ["Pengaturan", "Pertanyaan", "Undangan grup", "Tinjau"] as const;
+export type AdmissionEditorStep = 0 | 1 | 2 | 3;
+export type GroupBucket = "general_groups" | "ikhwan_groups" | "akhwat_groups";
+export const admissionGroupLabels: Record<GroupBucket, string> = {
+  general_groups: "Grup umum",
+  ikhwan_groups: "Grup ikhwan",
+  akhwat_groups: "Grup akhwat",
+};
+export const admissionFieldLabels: Record<AdmissionField["field_type"], string> = {
+  text: "Teks singkat",
+  textarea: "Teks panjang",
+  email: "Email",
+  phone: "Telepon",
+  select: "Pilihan",
+  file: "Dokumen atau gambar",
+};
+export const admissionPlatformLabels: Record<GroupSettings["platform"], string> = {
+  none: "Tanpa grup",
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
+};
+export function admissionGroupBuckets(groups: GroupSettings): GroupBucket[] {
+  return groups.separated_gender ? ["ikhwan_groups", "akhwat_groups", "general_groups"] : ["general_groups"];
+}
 export const admissionStatusTone: Record<ApplicantStatus, string> = {
   draft: "slate",
   submitted: "blue",
@@ -153,6 +177,22 @@ export function programAdmissionState(
       ? getRegistrationWindowState(form)
       : "unconfigured";
 }
+export function programAdmissionPublication(program: AdmissionProgram, forms: AdmissionForm[], now = new Date()) {
+  if (program.status !== "active") return { state: "inactive" as const, path: null, form: null };
+  if (program.feature_flags?.use_direct_enrollment) {
+    return { state: "direct" as const, path: `/katalog/${program.id}`, form: null };
+  }
+  const publicForm = selectRegistrationForm(forms, program.id, now);
+  if (publicForm) {
+    return {
+      state: getRegistrationWindowState(publicForm, now),
+      path: `/pendaftaran/${program.id}`,
+      form: publicForm,
+    };
+  }
+  const latest = latestProgramForms(forms).get(program.id);
+  return { state: latest ? getRegistrationWindowState(latest, now) : "unconfigured" as const, path: null, form: null };
+}
 export function admissionPage(value: string | null) {
   const page = Number(value);
   return Number.isSafeInteger(page) && page > 0 ? page : 1;
@@ -182,11 +222,10 @@ export function validHttpLink(value: string) {
     return false;
   }
 }
-export function validateAdmissionDraft(
-  draft: FormDraft,
-  program: AdmissionProgram,
-): string | null {
+function validateAdmissionSettings(draft: FormDraft, program: AdmissionProgram) {
   if (!draft.title.trim()) return "Judul formulir wajib diisi.";
+  if (draft.title.length > 180) return "Judul formulir maksimal 180 karakter.";
+  if (draft.description.length > 4000) return "Instruksi formulir maksimal 4.000 karakter.";
   if (draft.status === "active" && !draft.direct && program.status !== "active")
     return "Aktifkan program sebelum membuka formulir.";
   const open = draft.registration_open_at
@@ -202,9 +241,14 @@ export function validateAdmissionDraft(
     return "Waktu pendaftaran tidak valid.";
   if (open !== null && close !== null && close <= open)
     return "Waktu tutup harus setelah waktu buka.";
+  return null;
+}
+
+function validateAdmissionQuestions(draft: FormDraft) {
+  if (draft.fields.length > 100) return "Satu formulir dapat memuat hingga 100 pertanyaan tambahan.";
   const keys = new Set<string>();
-  for (const field of draft.fields) {
-    if (!field.label.trim()) return "Lengkapi judul setiap pertanyaan.";
+  for (const [index, field] of draft.fields.entries()) {
+    if (!field.label.trim()) return `Isi judul pertanyaan ${index + 1}.`;
     if (keys.has(field.field_key)) return "Pertanyaan memiliki kode yang sama.";
     keys.add(field.field_key);
     if (field.field_type === "select") {
@@ -217,28 +261,48 @@ export function validateAdmissionDraft(
         return `Isi minimal dua pilihan berbeda untuk “${field.label}”.`;
     }
   }
-  const groups = draft.group_settings;
+  return null;
+}
+
+function validateAdmissionGroups(groups: GroupSettings) {
+  if (Object.keys(admissionGroupLabels).some((bucket) => groups[bucket as GroupBucket].length > 100)) {
+    return "Setiap jenis grup dapat memuat hingga 100 tautan.";
+  }
   if (groups.platform !== "none") {
-    const buckets = groups.separated_gender
-      ? (["ikhwan_groups", "akhwat_groups", "general_groups"] as const)
-      : (["general_groups"] as const);
     let total = 0;
-    for (const bucket of buckets) {
-      for (const group of groups[bucket]) {
+    for (const bucket of admissionGroupBuckets(groups)) {
+      for (const [index, group] of groups[bucket].entries()) {
         total++;
-        if (!group.name.trim() || !validHttpLink(group.link))
-          return "Lengkapi nama dan tautan HTTP/HTTPS setiap grup.";
+        const label = `${admissionGroupLabels[bucket]} ${index + 1}`;
+        if (!group.name.trim() || !validHttpLink(group.link.trim()))
+          return `Lengkapi nama dan tautan HTTP/HTTPS untuk ${label.toLowerCase()}.`;
         if (
           group.click_limit !== null &&
           group.click_limit !== undefined &&
-          (!Number.isSafeInteger(group.click_limit) || group.click_limit < 0)
+          (!Number.isSafeInteger(group.click_limit) || group.click_limit < 0 || group.click_limit > 999999999)
         )
-          return "Batas pemakaian grup harus bilangan bulat mulai dari 0.";
+          return `Batas pemakaian ${label.toLowerCase()} harus bilangan bulat 0 hingga 999.999.999.`;
       }
     }
     if (!total) return "Tambahkan tautan grup atau pilih Tanpa grup.";
   }
   return null;
+}
+export function findAdmissionDraftIssue(draft: FormDraft, program: AdmissionProgram, beforeStep: AdmissionEditorStep = 3) {
+  const validators = [
+    () => validateAdmissionSettings(draft, program),
+    () => validateAdmissionQuestions(draft),
+    () => validateAdmissionGroups(draft.group_settings),
+  ];
+  for (const step of [0, 1, 2] as const) {
+    if (step >= beforeStep) break;
+    const message = validators[step]();
+    if (message) return { step, message };
+  }
+  return null;
+}
+export function validateAdmissionDraft(draft: FormDraft, program: AdmissionProgram) {
+  return findAdmissionDraftIssue(draft, program)?.message ?? null;
 }
 export function admissionMutationError(error: unknown) {
   const e = error as { code?: string; message?: string };

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "../ui/button";
 import {
   assignmentRpc,
@@ -16,6 +16,7 @@ import {
   responseLabels,
 } from "../../lib/assignments";
 import { useAssignmentRead } from "../../lib/useAssignmentRead";
+import { programCurriculumReturnPath } from "../../lib/programWorkspace";
 import { AssignmentConfigForm } from "./AssignmentConfigForm";
 function Attachment({ file }: { file: AssignmentFile }) {
   const [url, setUrl] = useState(""),
@@ -297,6 +298,7 @@ export function AssignmentWork(
   { lessonId, enrollment }: { lessonId: string; enrollment?: string | null },
 ) {
   const base = "/" + useLocation().pathname.split("/")[1];
+  const [searchParams] = useSearchParams();
   const { data, error, loading, reload } = useAssignmentRead<AssignmentDetail>(
     "assignment_detail",
     { p_lesson: lessonId, p_enrollment: enrollment ?? null },
@@ -386,11 +388,9 @@ export function AssignmentWork(
           : (
             <Button asChild variant="outline">
               <Link
-                to={`${
-                  base === "/teacher" ? "/teacher/kelas" : base
-                }/program/${data.lesson.program_id}/kurikulum`}
+                to={programCurriculumReturnPath(base === "/teacher" ? "/teacher/kelas" : base, data.lesson.program_id, searchParams.get("returnTo"))}
               >
-                Kurikulum program
+                Kembali ke materi
               </Link>
             </Button>
           )}

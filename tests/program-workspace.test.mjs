@@ -1,15 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  filterProgramCurriculum,
   normalizeProgramFlags,
+  programAdmissionReturnPath,
+  programAdmissionReviewPath,
+  programCurriculumReturnPath,
   programDirectoryPath,
+  programRosterReturnPath,
   programSectionPath,
   programSetupItems,
+  suggestProgramModuleCode,
   validProgramPage,
   validateLessonSettings,
   validateProgramUpload,
 } from "../src/lib/programWorkspace.ts";
-import { summarizeProgramLearning } from "../src/lib/programLearningReport.ts";
+import { roundLearningScore, summarizeProgramLearning } from "../src/lib/programLearningReport.ts";
 import { parseQuizImport } from "../src/lib/quiz.ts";
 
 test("workspace preserves directory context without accepting external or record return paths", () => {
@@ -33,6 +39,65 @@ test("workspace preserves directory context without accepting external or record
     new URL(path, "http://localhost").searchParams.get("returnTo"),
     directory,
   );
+});
+test("admission review returns to the originating program and cannot cross workspaces", () => {
+  const path = "/system/program/p1/pendaftaran?langkah=undangan&returnTo=%2Fsystem%2Fprogram%3Fstatus%3Dactive";
+  const review = new URL(programAdmissionReviewPath("/system", "p1", path), "http://localhost");
+  assert.equal(review.pathname, "/system/pendaftaran");
+  assert.equal(review.searchParams.get("program"), "p1");
+  assert.equal(review.searchParams.get("returnTo"), path);
+  assert.equal(programAdmissionReturnPath("/system", "p2", path), "/system/program/p2/pendaftaran");
+  assert.equal(programAdmissionReturnPath("/admin", "p1", path), "/admin/program/p1/pendaftaran");
+});
+test("module codes use the title and skip codes already taken in the program", () => {
+  const used = [{ code: "pengantar-hta" }, { code: "PENGANTAR-HTA-2" }, { code: "MP" }];
+  assert.equal(suggestProgramModuleCode(" Pengantar HTA ", used), "PENGANTAR-HTA-3");
+  assert.equal(suggestProgramModuleCode("العربية", used), "MP-2");
+  assert.equal(suggestProgramModuleCode("Kajian Adáb", used), "KAJIAN-ADAB");
+});
+test("program tools preserve the original directory and review within the same workspace", () => {
+  const directory = "/system/program?status=active&view=table";
+  const review = "/system/konten?program=p1&status=changes_requested";
+  const curriculum = programSectionPath("/system", "p1", "kurikulum", directory, review);
+  const query = new URL(curriculum, "http://localhost").searchParams;
+  assert.equal(query.get("returnTo"), directory);
+  assert.equal(query.get("reviewReturn"), review);
+  assert.equal(programCurriculumReturnPath("/system", "p1", curriculum), curriculum);
+  assert.equal(programCurriculumReturnPath("/system", "p2", curriculum), "/system/program/p2/kurikulum");
+  assert.equal(programCurriculumReturnPath("/system", "p1", "//outside.test"), "/system/program/p1/kurikulum");
+  assert.equal(programSectionPath("/teacher/kelas", "p1", "silabus", "/teacher/kelas", review), "/teacher/kelas/program/p1/silabus");
+  assert.equal(programSectionPath("/system", "p1", "report", "/learner", "https://outside.test"), "/system/program/p1/report");
+  const roster = programSectionPath("/system", "p1", "peserta", directory);
+  assert.equal(programRosterReturnPath("/system", roster, ["p1"]), roster);
+  assert.equal(programRosterReturnPath("/system", roster, ["p2"]), undefined);
+  assert.equal(programRosterReturnPath("/admin", roster), undefined);
+  assert.equal(programRosterReturnPath("/system", "/system/program/p1/pendaftaran"), undefined);
+});
+test("curriculum search matches a stage or lesson and combines with publication status", () => {
+  const modules = [
+    {
+      module: { code: "B-1", title: "Bahasa Arab", level_id: "dasar", levels: { name: "Tahap Dasar" } },
+      lessons: [
+        { code: "L-1", title: "Harf", visibility_status: "published" },
+        { code: "L-2", title: "Isim", visibility_status: "draft" },
+      ],
+    },
+    { module: { code: "B-2", title: "Latihan Lanjut" }, lessons: [] },
+  ];
+  assert.deepEqual(filterProgramCurriculum(modules, " dasar ", "draft")[0].lessons.map((row) => row.code), ["L-2"]);
+  assert.deepEqual(filterProgramCurriculum(modules, "L-1", "all")[0].lessons.map((row) => row.code), ["L-1"]);
+  assert.deepEqual(filterProgramCurriculum(modules, "Harf", "draft"), []);
+  assert.equal(filterProgramCurriculum(modules, "lanjut", "all").length, 1);
+  assert.equal(filterProgramCurriculum(modules, "", "locked").length, 0);
+  assert.deepEqual(filterProgramCurriculum(modules, "", "all", "dasar"), [modules[0]]);
+  assert.deepEqual(filterProgramCurriculum(modules, "", "all", "unassigned"), [modules[1]]);
+  assert.deepEqual(filterProgramCurriculum(modules, "Harf", "published", "unassigned"), []);
+});
+test("report and graduation grades round to the server's two-decimal rubric boundaries", () => {
+  assert.equal(roundLearningScore(89.994), 89.99);
+  assert.equal(roundLearningScore(89.995), 90);
+  assert.equal(roundLearningScore(1.005), 1.01);
+  assert.equal(roundLearningScore(0), 0);
 });
 test("billing flags stay consistent and forbidden features stay disabled", () => {
   const legacy = normalizeProgramFlags({

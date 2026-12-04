@@ -23,7 +23,6 @@ import { Input } from "../../components/ui/input";
 import {
   applicantStatusLabels,
   formatRegistrationDateTime,
-  selectRegistrationForm,
 } from "../../lib/admission";
 import {
   admissionPage,
@@ -32,6 +31,7 @@ import {
   applicationStatus,
   filterApplications,
   latestProgramForms,
+  programAdmissionPublication,
   programAdmissionState,
   summarizeApplications,
   type AdmissionForm,
@@ -39,8 +39,10 @@ import {
   type ApplicationRow,
 } from "../../lib/admissionWorkspace";
 import { loadAdmissionWorkspace } from "../../lib/admissionData";
+import { formatWibDateTime } from "../../lib/dateRange";
 import { AdmissionReviewDialog } from "../../components/admission/AdmissionReviewDialog";
 import { ProgramAdmissionBuilder } from "./ProgramAdmissionBuilder";
+import { programAdmissionReturnPath } from "../../lib/programWorkspace";
 const sections = [
   { key: "overview", label: "Ringkasan", icon: LayoutDashboard },
   { key: "review", label: "Antrean pendaftar", icon: ClipboardList },
@@ -253,8 +255,7 @@ export function AdminApplicantListPage() {
   );
   const programCard = (row: AdmissionProgram) => {
     const form = formMap.get(row.id);
-    const state = programAdmissionState(row, form, data.forms);
-    const publicForm = selectRegistrationForm(data.forms, row.id) ?? form;
+    const { state, form: publicForm } = programAdmissionPublication(row, data.forms);
     return (
       <article
         className={`admission-form-card admission-form-card--${state}`}
@@ -270,16 +271,13 @@ export function AdminApplicantListPage() {
         </div>
         <h3>{row.name}</h3>
         <p>
-          {publicForm?.title ??
-            (state === "direct"
-              ? "Pendaftaran langsung di katalog"
-              : "Siapkan formulir program")}
+          {state === "direct" ? "Pendaftaran langsung di katalog" : publicForm?.title ?? form?.title ?? "Siapkan formulir program"}
         </p>
         {publicForm?.registration_open_at ||
         publicForm?.registration_close_at ? (
           <small>
-            {formatRegistrationDateTime(publicForm.registration_open_at)} →{" "}
-            {formatRegistrationDateTime(publicForm.registration_close_at)}
+            {publicForm.registration_open_at ? formatWibDateTime(publicForm.registration_open_at) : "Tanpa batas awal"} →{" "}
+            {publicForm.registration_close_at ? formatWibDateTime(publicForm.registration_close_at) : "Tanpa batas akhir"} (WIB)
           </small>
         ) : null}
         <footer>
@@ -370,8 +368,8 @@ export function AdminApplicantListPage() {
           </select>
         </label>
         {selectedProgram && (
-          <Link to={`${base}/program/${selectedProgram.id}/pendaftaran`}>
-            Buka di Program
+          <Link to={programAdmissionReturnPath(base, selectedProgram.id, params.get("returnTo"))}>
+            Kembali ke pengaturan program
             <ArrowRight size={14} />
           </Link>
         )}

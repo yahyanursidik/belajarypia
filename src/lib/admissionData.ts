@@ -3,7 +3,27 @@ import type {
   AdmissionForm,
   AdmissionProgram,
   ApplicationRow,
+  GroupBucket,
 } from "./admissionWorkspace";
+export type AdmissionGroupClaim = { group_bucket: GroupBucket; group_index: number };
+
+export async function loadProgramAdmissionForms(programId: string, signal: AbortSignal) {
+  const [programForms, globalForms] = await Promise.all([
+    readPages<AdmissionForm>((offset) => supabase.from("registration_forms").select("*")
+      .eq("program_id", programId).order("created_at", { ascending: false }).order("id", { ascending: false })
+      .range(offset, offset + 499).abortSignal(signal)),
+    readPages<AdmissionForm>((offset) => supabase.from("registration_forms").select("*")
+      .is("program_id", null).eq("status", "active").order("created_at", { ascending: false }).order("id", { ascending: false })
+      .range(offset, offset + 499).abortSignal(signal)),
+  ]);
+  return { programForms, globalForms };
+}
+
+export function loadAdmissionGroupClaims(formId: string, signal: AbortSignal) {
+  return readPages<AdmissionGroupClaim>((offset) => supabase.from("registration_group_link_claims")
+    .select("group_bucket,group_index").eq("form_id", formId)
+    .order("id").range(offset, offset + 499).abortSignal(signal));
+}
 export async function loadAdmissionWorkspace(signal: AbortSignal) {
   const [programs, forms, applications] = await Promise.all([
     readPages<AdmissionProgram>((offset) =>

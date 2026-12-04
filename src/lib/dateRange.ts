@@ -25,3 +25,24 @@ export function inWibDateRange(value: string, from: string, to: string) {
   const date = wibDateKey(value);
   return !!date && (!from || date >= from) && (!to || date <= to);
 }
+
+export function formatWibDateTime(value: string | null | undefined) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "—";
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
+export function toWibDateTimeLocal(value: string | null | undefined) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
+  return new Date(Date.parse(value) + 7 * 3_600_000).toISOString().slice(0, 16);
+}
+
+export function fromWibDateTimeLocal(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const parsed = new Date(value + "+07:00");
+  if (!Number.isFinite(parsed.getTime()) || toWibDateTimeLocal(parsed.toISOString()) !== value) return null;
+  return parsed.toISOString();
+}

@@ -1,23 +1,25 @@
-import { PageHeader } from "../../components/admin/PageHeader";
 import { ProgramNavigation } from "../../components/programs/ProgramNavigation";
+import { ProgramSectionHeading, ProgramWorkspaceHeader } from "../../components/programs/ProgramWorkspaceHeader";
 import { ProgramFormDialog } from "../../components/programs/ProgramFormDialog";
 import { ProgramPlacementDialog } from "../../components/programs/ProgramPlacementDialog";
 import { ProgramDialog } from "../../components/programs/ProgramDialog";
 import { WizardSteps } from "../../components/ui/wizard-steps";
-import { programDirectoryPath, programSectionPath, validateLessonSettings, validateProgramUpload, isHttpUrl, type ProgramSection } from "../../lib/programWorkspace";
+import { filterProgramCurriculum, programAdmissionReviewPath, programDirectoryPath, programReviewReturnPath, programSectionPath, suggestProgramModuleCode, validateLessonSettings, validateProgramUpload, isHttpUrl, type ProgramSection } from "../../lib/programWorkspace";
 import { toDateTimeLocalValue } from "../../lib/admission";
 import { ProgramAdmissionBuilder } from "./ProgramAdmissionBuilder";
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   ArrowRight,
   ArrowUpRight,
   RefreshCw,
+  Search,
   Settings,
   ArrowLeft,
   BookOpen,
   CheckCircle2,
+  ClipboardList,
   ChevronDown,
   ChevronRight,
   Edit2,
@@ -36,6 +38,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { useAuthSession } from "../../app/providers/authSessionContext";
 import type {
@@ -49,11 +52,14 @@ import type {
   ProgramModule,
   StaffProfile,
   QuestionBank,
+  QuestionBankItem,
+  QuizQuestion,
 } from "../../lib/academic";
-import { inferFileCategory, requestSignedUploadUrl } from "../../lib/documents";
+import { inferFileCategory, requestSignedDownloadUrl, requestSignedUploadUrl } from "../../lib/documents";
 import type { Program } from "../../lib/organization";
 import { parseQuizImport, type ParsedImportQuestion, type QuizQuestionType } from "../../lib/quiz";
 import { supabase } from "../../lib/supabase";
+import { teachingRows } from "../../lib/teacherData";
 import { ProgramParticipants } from "./ProgramParticipants";
 import { ProgramDetailSection } from "./ProgramDetailSection";
 import { ProgramGraduationSection } from "./ProgramGraduationSection";
@@ -110,7 +116,8 @@ type UploadPreview = {
 };
 
 type ProgramTab = "info" | "kurikulum" | "peserta" | "angkatan" | "bank_soal" | "silabus" | "kelulusan" | "pendaftaran";
-const programTabSegments: Record<ProgramTab, string> = {
+type BankChoice = QuestionBankItem & { question_banks: { name: string } };
+const programTabSegments: Record<ProgramTab, Exclude<ProgramSection, "report">> = {
   info: "detail-program",
   silabus: "silabus",
   kurikulum: "kurikulum",
@@ -126,10 +133,11 @@ const programSegmentTabs = Object.entries(programTabSegments).reduce<Record<stri
   return acc;
 }, {});
 
-const programStatusMeta = {
-  active: { label: "Aktif", className: "border-emerald-200 bg-emerald-50 text-emerald-700" },
-  draft: { label: "Draf", className: "border-amber-200 bg-amber-50 text-amber-700" },
-  archived: { label: "Diarsipkan", className: "border-slate-200 bg-slate-100 text-slate-700" },
+const lessonStatusLabels: Record<LessonVisibilityStatus, string> = {
+  published: "Terbit", draft: "Draf", locked: "Terkunci", archived: "Diarsipkan",
+};
+const lessonTypeLabels: Record<string, string> = {
+  content: "Materi", board: "Papan belajar", assignment: "Tugas", live_session: "Sesi langsung", quiz: "Kuis", exam: "Ujian",
 };
 
 const createMaterialLinkDraft = (): MaterialLinkDraft => ({
@@ -152,8 +160,7 @@ const getMaterialCategoryLabel = (category: DocumentFile["file_category"]) => {
 
 
 const getProgramTabFromSegment = (segment?: string): ProgramTab => {
-  if (!segment) return "info";
-  return programSegmentTabs[segment] ?? "info";
+  return segment && Object.hasOwn(programSegmentTabs, segment) ? programSegmentTabs[segment] : "info";
 };
 
 /* ───────────────── Component ───────────────── */
@@ -162,16 +169,22 @@ export function ProgramBuilderPage() {
   const { programId, section } = useParams<{ programId: string; section?: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, primaryRole } = useAuthSession();
+  const { user, roles } = useAuthSession();
   const [searchParams] = useSearchParams();
-  const canManageProgram = primaryRole === "admin" || primaryRole === "super_admin";
   const workspaceBase = location.pathname.startsWith('/system') ? '/system' : location.pathname.startsWith('/teacher') ? '/teacher/kelas' : '/admin';
+  const canManageProgram = workspaceBase !== "/teacher/kelas" &&
+    roles.some(({ code }) => code === "admin" || code === "super_admin");
+  const canManageAssignments = canManageProgram || roles.some(({ code }) => code === "teacher");
+  const canEditLearning = canManageAssignments || roles.some(({ code }) => code === "mentor");
   const directoryPath = programDirectoryPath(workspaceBase, searchParams.get('returnTo'));
+  const reviewReturn = programReviewReturnPath(searchParams.get("reviewReturn"));
   const [isSettingsOpen,setIsSettingsOpen]=useState(false);
   const [placementRevision,setPlacementRevision]=useState(0);
   const [editingBatchId,setEditingBatchId]=useState<string|null>(null);
   const [editingClassId,setEditingClassId]=useState<string|null>(null);
   const [editingHalaqahId,setEditingHalaqahId]=useState<string|null>(null);
+  const [editingLevelId, setEditingLevelId] = useState<string | null>(null);
+  const [editingBankId, setEditingBankId] = useState<string | null>(null);
   const [deleteRequest,setDeleteRequest]=useState<{message:string;resolve:(confirmed:boolean)=>void}|null>(null);
   const [placement,setPlacement]=useState<{enrollmentId?:string;classId?:string}|null>(null);
   const [lessonStep,setLessonStep]=useState(0);
@@ -197,6 +210,11 @@ export function ProgramBuilderPage() {
   const [halaqahForm, setHalaqahForm] = useState(emptyHalaqah);
   const [levelForm, setLevelForm] = useState(emptyLevel);
   const [moduleForm, setModuleForm] = useState(emptyModule);
+  const [addLessonAfterModule, setAddLessonAfterModule] = useState(false);
+  const moduleTitleInput = useRef<HTMLInputElement>(null);
+  const levelNameInput = useRef<HTMLInputElement>(null);
+  const moduleOptionsRef = useRef<HTMLDetailsElement>(null);
+  const levelForModule = useRef(false);
   const [lessonForm, setLessonForm] = useState(emptyLesson);
   const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
   const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
@@ -213,17 +231,20 @@ export function ProgramBuilderPage() {
   const [isBankModalOpen, setIsBankModalOpen] = useState(false);
   const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
   const [managingLesson, setManagingLesson] = useState<Lesson | null>(null);
-  const [quizQuestions, setQuizQuestions] = useState<any[]>([]);
+  const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
 
   const [managingBankId, setManagingBankId] = useState<string | null>(null);
-  const [bankItems, setBankItems] = useState<any[]>([]);
+  const [bankItems, setBankItems] = useState<QuestionBankItem[]>([]);
   const [isManageBankItemsModalOpen, setIsManageBankItemsModalOpen] = useState(false);
   const [isCreateQuestionModalOpen, setIsCreateQuestionModalOpen] = useState(false);
   const [questionTarget, setQuestionTarget] = useState<"quiz" | "bank" | null>(null);
   const [questionForm, setQuestionForm] = useState(emptyQuestion);
   const [editingQuestionId,setEditingQuestionId]=useState<string|null>(null);
   const [isBankSelectModalOpen, setIsBankSelectModalOpen] = useState(false);
-  const [allBankItems, setAllBankItems] = useState<any[]>([]);
+  const [allBankItems, setAllBankItems] = useState<BankChoice[]>([]);
+  const [bankQuery, setBankQuery] = useState("");
+  const [loadingQuestions, setLoadingQuestions] = useState<"quiz" | "bank" | "choices" | null>(null);
+  const questionsRequest = useRef<AbortController | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importPreview, setImportPreview] = useState<ParsedImportQuestion[]>([]);
@@ -232,15 +253,60 @@ export function ProgramBuilderPage() {
 
   const [bankForm, setBankForm] = useState({ name: "", description: "" });
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
+  const restoredSearch = searchParams.get("materi") ?? "";
+  const restoredLevel = searchParams.get("tahap") ?? "all";
+  const requestedStatus = searchParams.get("statusMateri") ?? "";
+  const restoredStatus = Object.hasOwn(lessonStatusLabels, requestedStatus)
+    ? requestedStatus as LessonVisibilityStatus : "all";
+  const [curriculumSearch, setCurriculumSearch] = useState(restoredSearch);
+  const [curriculumLevel, setCurriculumLevel] = useState(restoredLevel);
+  const [curriculumStatus, setCurriculumStatus] = useState<LessonVisibilityStatus | "all">(restoredStatus);
+  const [openingSource, setOpeningSource] = useState<string | null>(null);
   const [materialLinks, setMaterialLinks] = useState<MaterialLinkDraft[]>([createMaterialLinkDraft()]);
   const [selectedUploadFiles, setSelectedUploadFiles] = useState<File[]>([]);
   const [uploadPreviewUrls, setUploadPreviewUrls] = useState<UploadPreview[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCurriculumSearch(restoredSearch);
+    setCurriculumStatus(restoredStatus);
+    setCurriculumLevel(restoredLevel);
+    setExpandedModules({});
+  }, [programId, restoredSearch, restoredStatus, restoredLevel]);
+  const visibleBankItems = allBankItems.filter((item) =>
+    `${item.question_text} ${item.question_banks?.name ?? ""}`.toLocaleLowerCase("id-ID").includes(bankQuery.trim().toLocaleLowerCase("id-ID")),
+  );
+  const allVisibleBankItemsSelected = visibleBankItems.length > 0 && visibleBankItems.every((item) => selectedBankItems[item.id]);
+  const lastQuizOrder = quizQuestions.reduce((last, question) => Math.max(last, question.order_no), 0);
+  const selectedBankCount = Object.values(selectedBankItems).filter(Boolean).length;
+
+  useEffect(() => () => questionsRequest.current?.abort(), []);
+
+  const readQuizQuestions = (lessonId: string, signal?: AbortSignal) => teachingRows<QuizQuestion>((offset) => {
+    const query = supabase.from("quiz_questions").select("*").eq("lesson_id", lessonId)
+      .order("order_no").order("id").range(offset, offset + 499);
+    return signal ? query.abortSignal(signal) : query;
+  });
+  const readBankQuestions = (bankId: string, signal?: AbortSignal) => teachingRows<QuestionBankItem>((offset) => {
+    const query = supabase.from("question_bank_items").select("*").eq("question_bank_id", bankId)
+      .order("created_at").order("id").range(offset, offset + 499);
+    return signal ? query.abortSignal(signal) : query;
+  });
+
+  const reloadQuestions = async (target: "quiz" | "bank", id: string) => {
+    try {
+      if (target === "quiz") setQuizQuestions(await readQuizQuestions(id));
+      else setBankItems(await readBankQuestions(id));
+    } catch {
+      setErrorMessage("Daftar soal belum diperbarui. Buka kembali daftar untuk melihat perubahan.");
+    }
+  };
 
   /* ── Toast auto-dismiss ── */
   useEffect(() => {
@@ -299,8 +365,7 @@ export function ProgramBuilderPage() {
       setIsImportModalOpen(false);
       setImportText("");
       setImportPreview([]);
-      const refreshed=await supabase.from('question_bank_items').select('*').eq('question_bank_id',managingBankId).order('created_at');
-      if(refreshed.error)setErrorMessage('Soal tersimpan; muat ulang bank untuk melihat hasil.');else setBankItems(refreshed.data||[]);
+      await reloadQuestions("bank", managingBankId);
     }
     setIsSubmitting(false);
   };
@@ -309,58 +374,82 @@ export function ProgramBuilderPage() {
   const loadData = useCallback(async (silent = false) => {
     if (!programId) return;
     loadController.current?.abort();
-    const controller = new AbortController(); loadController.current = controller;
-    if (!silent) { setIsLoading(true); setProgram(null); }
-    setLoadError('');
+    const controller = new AbortController();
+    loadController.current = controller;
+    const { signal } = controller;
+    setIsRefreshing(silent);
+    if (!silent) {
+      setIsLoading(true);
+      setProgram(null);
+    }
+    setLoadError("");
     try {
-      const requests = await Promise.all([
-        supabase.from("programs").select("*,units(code,name)").eq("id", programId).abortSignal(controller.signal).single(),
-        supabase.from("batches").select("*").eq("program_id", programId).order("created_at").abortSignal(controller.signal),
-        supabase.from("classes").select("*").eq("program_id", programId).order("created_at").abortSignal(controller.signal),
-        supabase.from("halaqahs").select("*,classes!inner(program_id)").eq("classes.program_id", programId).abortSignal(controller.signal),
-        supabase.from("levels").select("*").eq("program_id", programId).order("order_no").abortSignal(controller.signal),
-        supabase.from("program_modules").select("*,levels(name,code)").eq("program_id", programId).order("order_no").abortSignal(controller.signal),
-        supabase.from("lessons").select("*,program_modules!inner(program_id)").eq("program_modules.program_id", programId).order("order_no").abortSignal(controller.signal),
-        supabase.from("profiles").select("id,full_name,email,user_roles!inner(roles!inner(code))").eq("status","active").in("user_roles.roles.code",["teacher","mentor","admin","super_admin"]).abortSignal(controller.signal),
-        supabase.from("question_banks").select("*").eq("program_id", programId).order("created_at").abortSignal(controller.signal),
-        supabase.from("enrollments").select("id",{count:"exact",head:true}).eq("program_id",programId).eq("enrollment_status","active").abortSignal(controller.signal),
+      const [programResult, batchRows, classRows, halaqahRows, levelRows, moduleRows, lessonRows, staffRows, bankRows, countResult] = await Promise.all([
+        supabase.from("programs").select("*,units(code,name)").eq("id", programId).abortSignal(signal).maybeSingle(),
+        teachingRows<AcademicBatch>((offset) => supabase.from("batches").select("*").eq("program_id", programId).order("created_at").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<AcademicClass>((offset) => supabase.from("classes").select("*").eq("program_id", programId).order("created_at").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<AcademicHalaqah>((offset) => supabase.from("halaqahs").select("*,classes!inner(program_id)").eq("classes.program_id", programId).order("name").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<Level>((offset) => supabase.from("levels").select("*").eq("program_id", programId).order("order_no").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<ProgramModule>((offset) => supabase.from("program_modules").select("*,levels(name,code)").eq("program_id", programId).order("order_no").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<Lesson>((offset) => supabase.from("lessons").select("*,program_modules!inner(program_id)").eq("program_modules.program_id", programId).order("order_no").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<StaffProfile>((offset) => supabase.from("profiles").select("id,full_name,email,user_roles!inner(roles!inner(code))").eq("status", "active").in("user_roles.roles.code", ["teacher", "mentor", "admin", "super_admin"]).order("full_name").order("id").range(offset, offset + 499).abortSignal(signal)),
+        teachingRows<QuestionBank>((offset) => supabase.from("question_banks").select("*").eq("program_id", programId).order("created_at").order("id").range(offset, offset + 499).abortSignal(signal)),
+        supabase.from("enrollments").select("id", { count: "exact", head: true }).eq("program_id", programId).eq("enrollment_status", "active").abortSignal(signal),
       ]);
-      if(controller.signal.aborted)return;
-      if(requests.some(result=>result.error))throw new Error('Data program belum lengkap dimuat.');
-      const [prog,batchRows,classRows,halaqahRows,levelRows,moduleRows,lessonRows,staffRows,bankRows,countResult]=requests;
-      const lessonIds=(lessonRows.data??[]).map(row=>row.id as string);
-      const docResult=lessonIds.length?await supabase.from("document_files").select("*").in("lesson_id",lessonIds).abortSignal(controller.signal):{data:[],error:null};
-      if(controller.signal.aborted)return;
-      if(docResult.error)throw docResult.error;
-      setProgram(prog.data as unknown as Program);
-      setBatches((batchRows.data??[]) as AcademicBatch[]);setClasses((classRows.data??[]) as AcademicClass[]);
-      setHalaqahs((halaqahRows.data??[]) as unknown as AcademicHalaqah[]);setLevels((levelRows.data??[]) as Level[]);
-      setModules((moduleRows.data??[]) as unknown as ProgramModule[]);setLessons((lessonRows.data??[]) as unknown as Lesson[]);
-      setStaff((staffRows.data??[]) as StaffProfile[]);setQuestionBanks((bankRows.data??[]) as QuestionBank[]);
-      setDocumentFiles((docResult.data??[]) as DocumentFile[]);setParticipantCount(countResult.count??0);
-    } catch { if(!controller.signal.aborted)setLoadError('Data program belum dapat dimuat. Coba lagi.'); }
-    finally { if(!controller.signal.aborted)setIsLoading(false); }
+      if (signal.aborted) return;
+      if (programResult.error || countResult.error) throw programResult.error ?? countResult.error;
+      if (!programResult.data) {
+        setProgram(null);
+        return;
+      }
+      const sources: DocumentFile[] = [];
+      const lessonIds = lessonRows.map((lesson) => lesson.id);
+      for (let offset = 0; offset < lessonIds.length; offset += 100) {
+        const batchIds = lessonIds.slice(offset, offset + 100);
+        const rows = await teachingRows<DocumentFile>((start) =>
+          supabase.from("document_files").select("*").in("lesson_id", batchIds)
+            .order("created_at").order("id").range(start, start + 499).abortSignal(signal),
+        );
+        if (signal.aborted) return;
+        sources.push(...rows);
+      }
+      setProgram(programResult.data as unknown as Program);
+      setBatches(batchRows);
+      setClasses(classRows);
+      setHalaqahs(halaqahRows);
+      setLevels(levelRows);
+      setModules(moduleRows);
+      setLessons(lessonRows);
+      setStaff(staffRows);
+      setQuestionBanks(bankRows);
+      setDocumentFiles(sources);
+      setParticipantCount(countResult.count ?? 0);
+    } catch {
+      if (!signal.aborted) setLoadError("Data program belum dapat dimuat.");
+    } finally {
+      if (!signal.aborted) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
+    }
   }, [programId]);
   useEffect(() => { void loadData(); return()=>loadController.current?.abort(); }, [loadData]);
 
-  const programBasePath = useMemo(() => {
-    if (!programId) return location.pathname;
-    const marker = `/program/${programId}`;
-    const markerIndex = location.pathname.indexOf(marker);
-    if (markerIndex === -1) return location.pathname;
-    return `${location.pathname.slice(0, markerIndex)}${marker}`;
-  }, [location.pathname, programId]);
+  const toolPrefix = workspaceBase === "/teacher/kelas" ? "/teacher" : workspaceBase;
 
-  const boardEditorPrefix = useMemo(() => {
-    if (location.pathname.startsWith("/system")) return "/system";
-    if (location.pathname.startsWith("/teacher")) return "/teacher";
-    return "/admin";
-  }, [location.pathname]);
+  const getProgramSectionPath = useCallback((tab: ProgramTab) =>
+    programSectionPath(workspaceBase, programId ?? "", programTabSegments[tab], directoryPath, reviewReturn),
+  [workspaceBase, programId, directoryPath, reviewReturn]);
 
-  const getProgramSectionPath = useCallback((tab: ProgramTab) => {
-    const query = new URLSearchParams(); if(directoryPath !== `${workspaceBase}/program`)query.set("returnTo",directoryPath);
-    return `${programBasePath}/${programTabSegments[tab]}${query.size?`?${query}`:""}`;
-  }, [programBasePath,directoryPath,workspaceBase]);
+  const curriculumPath = getProgramSectionPath("kurikulum");
+  const curriculumLink = curriculumPath.split("?")[0];
+  const curriculumParams = new URLSearchParams(curriculumPath.split("?")[1]);
+  if (curriculumSearch) curriculumParams.set("materi", curriculumSearch);
+  if (curriculumStatus !== "all") curriculumParams.set("statusMateri", curriculumStatus);
+  if (curriculumLevel !== "all") curriculumParams.set("tahap", curriculumLevel);
+  const curriculumReturn = curriculumLink + (curriculumParams.size ? `?${curriculumParams}` : "");
+  const lessonToolPath = (tool: "board" | "tugas", lessonId: string) =>
+    `${toolPrefix}/${tool}/${lessonId}?${new URLSearchParams({ returnTo: curriculumReturn })}`;
 
   const navigateToProgramTab = useCallback((tab: ProgramTab, options?: { replace?: boolean }) => {
     navigate(getProgramSectionPath(tab), { replace: options?.replace ?? false });
@@ -368,30 +457,85 @@ export function ProgramBuilderPage() {
 
   useEffect(() => {
     if (!programId) return;
-    const isKnownSection = !section || Boolean(programSegmentTabs[section]);
-    if (!isKnownSection) {
-      navigateToProgramTab("info", { replace: true });
-      return;
-    }
-    if (!section) {
+    if (!section || !Object.hasOwn(programSegmentTabs, section) || (activeTab === "pendaftaran" && !canManageProgram)) {
       navigateToProgramTab("info", { replace: true });
       return;
     }
     if (program && activeTab === "angkatan" && program.curriculum_model !== "angkatan" && classes.length===0) {
       navigateToProgramTab("kurikulum", { replace: true });
     }
-  }, [activeTab, navigateToProgramTab, program, programId, section,classes.length]);
+  }, [activeTab, canManageProgram, navigateToProgramTab, program, programId, section, classes.length]);
 
-  useEffect(()=>{const requested=searchParams.get('placeEnrollment');if(canManageProgram&&requested&&program?.curriculum_model==='angkatan'){setPlacement({enrollmentId:requested});}},[searchParams,program?.id,program?.curriculum_model,canManageProgram]);
+  useEffect(()=>{
+    const requested = searchParams.get("placeEnrollment");
+    if (canManageProgram && requested && program?.id === programId && program?.curriculum_model === "angkatan") setPlacement({ enrollmentId: requested });
+  }, [searchParams, programId, program?.id, program?.curriculum_model, canManageProgram]);
   /* ── Derived data ── */
-  const classScopedHalaqahs = halaqahs;
-  const moduleTree = useMemo(
-    () => modules.map((m) => ({
-      module: m,
-      lessons: lessons.filter((l) => l.module_id === m.id).sort((a, b) => a.order_no - b.order_no),
-    })),
-    [lessons, modules],
-  );
+  const moduleTree = useMemo(() => {
+    const lessonsByModule = new Map<string, Lesson[]>();
+    for (const lesson of lessons) {
+      const group = lessonsByModule.get(lesson.module_id) ?? [];
+      group.push(lesson);
+      lessonsByModule.set(lesson.module_id, group);
+    }
+    return modules.map((module) => ({ module, lessons: lessonsByModule.get(module.id) ?? [] }));
+  }, [lessons, modules]);
+  const materialSources = useMemo(() => {
+    const sources = new Map<string, DocumentFile[]>();
+    for (const document of documentFiles) {
+      if (!document.lesson_id) continue;
+      const group = sources.get(document.lesson_id) ?? [];
+      group.push(document);
+      sources.set(document.lesson_id, group);
+    }
+    return sources;
+  }, [documentFiles]);
+  const selectedLevel = curriculumLevel === "unassigned" || levels.some((level) => level.id === curriculumLevel) ? curriculumLevel : "all";
+  const visibleModules = useMemo(() =>
+    filterProgramCurriculum(moduleTree, curriculumSearch, curriculumStatus, selectedLevel),
+  [moduleTree, curriculumSearch, curriculumStatus, selectedLevel]);
+  const filteringCurriculum = Boolean(curriculumSearch.trim()) || curriculumStatus !== "all" || selectedLevel !== "all";
+  const resetCurriculumFilters = () => {
+    setCurriculumSearch("");
+    setCurriculumStatus("all");
+    setCurriculumLevel("all");
+    setExpandedModules({});
+  };
+  const openModuleForm = (module?: ProgramModule) => {
+    setAddLessonAfterModule(false);
+    setErrorMessage(null);
+    setEditingModuleId(module?.id ?? null);
+    setModuleForm(module ? {
+      parent_module_id: module.parent_module_id ?? "",
+      level_id: module.level_id ?? "",
+      code: module.code,
+      title: module.title,
+      order_no: String(module.order_no),
+    } : {
+      ...emptyModule,
+      level_id: selectedLevel === "all" || selectedLevel === "unassigned" ? "" : selectedLevel,
+      order_no: String(Math.max(0, modules.at(-1)?.order_no ?? 0) + 1),
+    });
+    setIsModuleModalOpen(true);
+  };
+  const openLevelForm = (level?: Level, forModule = false) => {
+    levelForModule.current = forModule;
+    setErrorMessage(null);
+    setEditingLevelId(level?.id ?? null);
+    setLevelForm(level ? {
+      parent_level_id: level.parent_level_id ?? "",
+      code: level.code,
+      name: level.name,
+      order_no: String(level.order_no),
+    } : { ...emptyLevel, order_no: levels.length ? String(levels[levels.length - 1].order_no + 1) : "1" });
+    setIsLevelModalOpen(true);
+  };
+  const openBankForm = (bank?: QuestionBank) => {
+    setErrorMessage(null);
+    setEditingBankId(bank?.id ?? null);
+    setBankForm({ name: bank?.name ?? "", description: bank?.description ?? "" });
+    setIsBankModalOpen(true);
+  };
 
   const programSummary = useMemo(() => {
     const publishedLessons = lessons.filter((lesson) => lesson.visibility_status === "published").length;
@@ -401,6 +545,7 @@ export function ProgramBuilderPage() {
       modules: modules.length,
       lessons: lessons.length,
       publishedLessons,
+      draftLessons: lessons.filter((lesson) => lesson.visibility_status === "draft").length,
       quizLessons,
       batches: batches.length,
       classes: classes.length,
@@ -425,12 +570,16 @@ export function ProgramBuilderPage() {
     finally { setIsSubmitting(false); }
   };
 
-  const saveStructure = async (event:React.FormEvent, kind:'batch'|'class'|'halaqah'|'level'|'module'|'bank') => {
+  const saveStructure = async (event:React.FormEvent, kind:'batch'|'class'|'halaqah'|'level'|'bank') => {
     event.preventDefault();
-    const source = kind==='batch'?batchForm:kind==='class'?classForm:kind==='halaqah'?halaqahForm:kind==='level'?levelForm:kind==='module'?moduleForm:bankForm;
-    const name = 'name' in source ? source.name : source.title;
+    const source = kind==='batch'?batchForm:kind==='class'?classForm:kind==='halaqah'?halaqahForm:kind==='level'?levelForm:bankForm;
+    const name = source.name;
     if(!name.trim() || ('code' in source && !source.code.trim())) { setErrorMessage('Isi nama dan kode yang diperlukan.'); return; }
     if('capacity' in source && source.capacity && (!Number.isSafeInteger(Number(source.capacity))||Number(source.capacity)<1)) { setErrorMessage('Kapasitas harus berupa bilangan bulat lebih dari 0.'); return; }
+    if ("order_no" in source && source.order_no && (!Number.isSafeInteger(Number(source.order_no)) || Number(source.order_no) < 0)) {
+      setErrorMessage("Urutan harus berupa bilangan bulat mulai dari 0.");
+      return;
+    }
     if(kind==='batch' && batchForm.start_date && batchForm.end_date && batchForm.end_date<batchForm.start_date){setErrorMessage('Tanggal selesai tidak boleh sebelum tanggal mulai.');return;}
     if(kind==='halaqah'&&!classes.some(item=>item.id===halaqahForm.class_id)){setErrorMessage('Pilih kelas program ini.');return;}
     if(kind==='class'&&classForm.batch_id&&!batches.some(item=>item.id===classForm.batch_id)){setErrorMessage('Pilih angkatan program ini.');return;}
@@ -447,19 +596,99 @@ export function ProgramBuilderPage() {
       const payload={class_id:halaqahForm.class_id,code:halaqahForm.code.trim(),name:halaqahForm.name.trim(),capacity:halaqahForm.capacity?Number(halaqahForm.capacity):null,mentor_user_id:halaqahForm.mentor_user_id||null,status:halaqahForm.status};
       saved=await submit(()=>(editingHalaqahId?supabase.from('halaqahs').update(payload).eq('id',editingHalaqahId):supabase.from('halaqahs').insert(payload)).select('id').single(),'Halaqah tersimpan.');
     }
-    if(kind==='level')saved=await submit(()=>supabase.from('levels').insert({program_id:programId,parent_level_id:null,code:levelForm.code.trim(),name:levelForm.name.trim(),order_no:Number(levelForm.order_no||0)}),'Tahapan tersimpan.');
-    if(kind==='bank')saved=await submit(()=>supabase.from('question_banks').insert({program_id:programId,name:bankForm.name.trim(),description:bankForm.description.trim()||null}),'Bank soal tersimpan.');
-    if(kind==='module'){
-      const payload={program_id:programId,parent_module_id:moduleForm.parent_module_id||null,level_id:moduleForm.level_id||null,code:moduleForm.code.trim(),title:moduleForm.title.trim(),order_no:Number(moduleForm.order_no||0)};
-      saved=await submit(()=>editingModuleId?supabase.from('program_modules').update(payload).eq('id',editingModuleId):supabase.from('program_modules').insert(payload),'Mata pelajaran tersimpan.');
+    if (kind === "level") {
+      const payload = { code: levelForm.code.trim(), name: levelForm.name.trim(), order_no: Number(levelForm.order_no || 0) };
+      let savedLevelId = "";
+      saved = await submit(async () => {
+        const result = await (editingLevelId
+          ? supabase.from("levels").update(payload).eq("id", editingLevelId).eq("program_id", programId)
+          : supabase.from("levels").insert({ ...payload, program_id: programId }))
+          .select("*").single();
+        if (result.error?.code === "23505") return { error: { message: "Kode tahapan sudah digunakan dalam program ini." } };
+        if (result.data) {
+          const savedLevel = result.data as Level;
+          savedLevelId = savedLevel.id;
+          setLevels((current) => [...current.filter((level) => level.id !== savedLevel.id), savedLevel]
+            .sort((a, b) => a.order_no - b.order_no || a.id.localeCompare(b.id)));
+        }
+        return result;
+      }, "Tahapan tersimpan.");
+      if (saved && levelForModule.current && savedLevelId) {
+        setModuleForm((current) => ({ ...current, level_id: savedLevelId }));
+      }
+    }
+    if (kind === "bank") {
+      const payload = { name: bankForm.name.trim(), description: bankForm.description.trim() || null };
+      saved = await submit(() => (editingBankId
+        ? supabase.from("question_banks").update(payload).eq("id", editingBankId).eq("program_id", programId)
+        : supabase.from("question_banks").insert({ ...payload, program_id: programId }))
+        .select("id").single(), "Bank soal tersimpan.");
     }
     if(!saved)return;
     if(kind==='batch'){setEditingBatchId(null);setBatchForm(emptyBatch);setIsBatchModalOpen(false);}
     if(kind==='class'){setEditingClassId(null);setClassForm(emptyClass);setIsClassModalOpen(false);}
     if(kind==='halaqah'){setEditingHalaqahId(null);setHalaqahForm(emptyHalaqah);setIsHalaqahModalOpen(false);}
-    if(kind==='level'){setLevelForm(emptyLevel);setIsLevelModalOpen(false);}
-    if(kind==='module'){setModuleForm(emptyModule);setEditingModuleId(null);setIsModuleModalOpen(false);}
-    if(kind==='bank'){setBankForm({name:'',description:''});setIsBankModalOpen(false);}
+    if(kind==='level'){setEditingLevelId(null);setLevelForm(emptyLevel);setIsLevelModalOpen(false);}
+    if(kind==='bank'){setEditingBankId(null);setBankForm({name:'',description:''});setIsBankModalOpen(false);}
+  };
+
+  const closeModuleForm = () => {
+    setIsModuleModalOpen(false);
+    setEditingModuleId(null);
+    setErrorMessage(null);
+  };
+
+  const saveModule = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!programId || !canEditLearning || isSubmitting) return;
+    const title = moduleForm.title.trim();
+    if (!title) {
+      setErrorMessage("Isi judul mata pelajaran.");
+      moduleTitleInput.current?.focus();
+      return;
+    }
+    const others = modules.filter((module) => module.id !== editingModuleId);
+    const originalCode = modules.find((module) => module.id === editingModuleId)?.code;
+    const code = moduleForm.code.trim() || suggestProgramModuleCode(title, others);
+    if (code !== originalCode && others.some((module) => module.code.trim().toUpperCase() === code.toUpperCase())) {
+      moduleOptionsRef.current?.setAttribute("open", "");
+      setErrorMessage("Kode mata pelajaran sudah dipakai. Isi kode lain atau kosongkan agar dibuat otomatis.");
+      return;
+    }
+    const order = Number(moduleForm.order_no || 0);
+    if (!Number.isInteger(order) || order < 0 || order > 2147483647) {
+      moduleOptionsRef.current?.setAttribute("open", "");
+      setErrorMessage("Urutan harus berupa bilangan bulat antara 0 dan 2.147.483.647.");
+      return;
+    }
+    const payload = {
+      title,
+      code,
+      order_no: order,
+      level_id: moduleForm.level_id || null,
+      parent_module_id: moduleForm.parent_module_id || null,
+    };
+    let savedId = "";
+    const saved = await submit(async () => {
+      const result = await (editingModuleId
+        ? supabase.from("program_modules").update(payload).eq("id", editingModuleId).eq("program_id", programId)
+        : supabase.from("program_modules").insert({ ...payload, program_id: programId }))
+        .select("*,levels(name,code)").single();
+      if (result.error?.code === "23505") return { error: { message: "Kode sudah dipakai. Muat ulang kurikulum sebelum mencoba kembali." } };
+      if (result.data) {
+        const savedModule = result.data as unknown as ProgramModule;
+        savedId = savedModule.id;
+        setModules((current) => [...current.filter((module) => module.id !== savedModule.id), savedModule]
+          .sort((a, b) => a.order_no - b.order_no || a.id.localeCompare(b.id)));
+      }
+      return result;
+    }, "Mata pelajaran tersimpan.");
+    if (!saved || !savedId) return;
+    closeModuleForm();
+    if (!editingModuleId) resetCurriculumFilters();
+    setExpandedModules((current) => ({ ...current, [savedId]: true }));
+    if (addLessonAfterModule) openCreateLessonModal(savedId, "materi");
+    else requestAnimationFrame(() => document.getElementById(`module-toggle-${savedId}`)?.focus());
   };
 
   const askDelete=(message:string)=>new Promise<boolean>(resolve=>setDeleteRequest({message,resolve}));
@@ -469,7 +698,12 @@ export function ProgramBuilderPage() {
     const table=target==='quiz'?'quiz_questions':'question_bank_items';
     const owner=target==='quiz'?managingLesson?.id:managingBankId;
     if(!owner)return;
-    await submit(async()=>{const result=await supabase.from(table).delete().eq('id',id);if(!result.error){const refreshed=await supabase.from(table).select('*').eq(target==='quiz'?'lesson_id':'question_bank_id',owner).order(target==='quiz'?'order_no':'created_at');if(!refreshed.error){if(target==='quiz')setQuizQuestions(refreshed.data??[]);else setBankItems(refreshed.data??[]);}}return result;},'Butir soal dihapus.');
+    await submit(async () => {
+      const result = await supabase.from(table).delete().eq("id", id)
+        .eq(target === "quiz" ? "lesson_id" : "question_bank_id", owner).select("id").single();
+      if (!result.error) await reloadQuestions(target, owner);
+      return result;
+    }, "Butir soal dihapus.");
   };
   const removeBank=async(id:string)=>{if(await askDelete('Hapus bank soal beserta butirnya? Soal yang sudah disalin ke ujian tetap tersimpan.'))await submit(()=>supabase.from('question_banks').delete().eq('id',id),'Bank soal dihapus.');};
 
@@ -491,6 +725,7 @@ export function ProgramBuilderPage() {
       ...emptyLesson,
       module_id: moduleId,
       lesson_type: mode === "kuis" ? "quiz" : "content",
+      order_no: String(lessons.reduce((last, lesson) => lesson.module_id === moduleId ? Math.max(last, lesson.order_no) : last, 0) + 1),
       duration_minutes: mode === "kuis" ? "" : "60",
     });
     setEditingLessonId(null);
@@ -543,14 +778,18 @@ export function ProgramBuilderPage() {
   const reviewLesson = searchParams.get("reviewLesson");
   const openedReviewLesson = useRef("");
   useEffect(() => {
-    if (workspaceBase !== "/system" || !reviewLesson || isLoading || loadError) return;
+    if (!reviewLesson) {
+      openedReviewLesson.current = "";
+      return;
+    }
+    if (!canEditLearning || workspaceBase !== "/system" || activeTab !== "kurikulum" || program?.id !== programId || isLoading || loadError) return;
     const lesson = lessons.find((row) => row.id === reviewLesson);
     const key = `${programId}:${reviewLesson}`;
     if (!lesson || openedReviewLesson.current === key) return;
     openedReviewLesson.current = key;
     setExpandedModules((current) => ({ ...current, [lesson.module_id]: true }));
     editLesson(lesson);
-  }, [reviewLesson, programId, lessons, editLesson, isLoading, loadError, workspaceBase]);
+  }, [reviewLesson, programId, program?.id, lessons, editLesson, isLoading, loadError, workspaceBase, activeTab, canEditLearning]);
 
   const deleteLesson = async (lessonId: string) => {
     if (!await askDelete("Hapus materi ini? Tindakan ini tidak bisa dibatalkan.")) return;
@@ -562,38 +801,80 @@ export function ProgramBuilderPage() {
     await submit(() => supabase.from("program_modules").delete().eq("id", moduleId), "Mata pelajaran berhasil dihapus.");
   };
 
-  const toggleModule = (id: string) => {
-    setExpandedModules(prev => ({ ...prev, [id]: !prev[id] }));
+  const loadQuestionList = async (
+    target: "quiz" | "bank" | "choices",
+    load: (signal: AbortSignal) => Promise<void>,
+  ) => {
+    questionsRequest.current?.abort();
+    const controller = new AbortController();
+    questionsRequest.current = controller;
+    setLoadingQuestions(target);
+    setErrorMessage(null);
+    try {
+      await load(controller.signal);
+    } catch {
+      if (!controller.signal.aborted) setErrorMessage("Soal belum dapat dimuat.");
+    } finally {
+      if (!controller.signal.aborted) setLoadingQuestions(null);
+    }
   };
-
-  const manageQuestions = async (lesson: Lesson) => {
+  const closeQuestionList = () => {
+    questionsRequest.current?.abort();
+    setLoadingQuestions(null);
+    setErrorMessage(null);
+  };
+  const manageQuestions = (lesson: Lesson) => {
     setManagingLesson(lesson);
     setIsQuestionModalOpen(true);
-    setQuizQuestions([]);setErrorMessage(null);
-    const {data,error}=await supabase.from('quiz_questions').select('*').eq('lesson_id',lesson.id).order('order_no');
-    if(error)setErrorMessage('Butir soal belum dapat dimuat. Tutup dan coba lagi.');else setQuizQuestions(data||[]);
+    setQuizQuestions([]);
+    void loadQuestionList("quiz", async (signal) => {
+      const rows = await readQuizQuestions(lesson.id, signal);
+      if (!signal.aborted) setQuizQuestions(rows);
+    });
   };
 
-  const manageBankItems = async (bankId: string) => {
+  const manageBankItems = (bankId: string) => {
     setManagingBankId(bankId);
     setIsManageBankItemsModalOpen(true);
-    setBankItems([]);setErrorMessage(null);
-    const {data,error}=await supabase.from('question_bank_items').select('*').eq('question_bank_id',bankId).order('created_at');
-    if(error)setErrorMessage('Bank soal belum dapat dimuat. Tutup dan coba lagi.');else setBankItems(data||[]);
+    setBankItems([]);
+    void loadQuestionList("bank", async (signal) => {
+      const rows = await readBankQuestions(bankId, signal);
+      if (!signal.aborted) setBankItems(rows);
+    });
   };
 
-  const openSelectFromBank = async () => {
-    setAllBankItems([]);setErrorMessage(null);
-    const {data,error}=await supabase.from('question_bank_items').select('*,question_banks!inner(name,program_id,programs(name))').eq('question_banks.program_id',programId);
-    if(error)setErrorMessage('Pilihan bank soal belum dapat dimuat.');else setAllBankItems(data||[]);
+  const openSelectFromBank = () => {
+    setAllBankItems([]);
+    setBankQuery("");
     setSelectedBankItems({});
     setIsBankSelectModalOpen(true);
+    void loadQuestionList("choices", async (signal) => {
+      const rows = await teachingRows<BankChoice>((offset) =>
+        supabase.from("question_bank_items").select("*,question_banks!inner(name,program_id)")
+          .eq("question_banks.program_id", programId).order("created_at").order("id")
+          .range(offset, offset + 499).abortSignal(signal),
+      );
+      if (!signal.aborted) setAllBankItems(rows);
+    });
   };
 
-  const editQuestion=(question:any,target:'quiz'|'bank')=>{
+  const editQuestion=(question: QuizQuestion | QuestionBankItem,target:'quiz'|'bank')=>{
     setQuestionTarget(target);setEditingQuestionId(question.id);setErrorMessage(null);
     const options=(question.options??[]) as string[];
-    setQuestionForm({...emptyQuestion,question_type:question.question_type,question_text:question.question_text,optA:options[0]??'',optB:options[1]??'',optC:options[2]??'',optD:options[3]??'',optE:options[4]??'',correct_option:String.fromCharCode(65+Math.max(0,options.indexOf(question.correct_answer))),explanation:question.explanation??'',grading_guide:question.grading_guide??'',points:question.points??10});
+    setQuestionForm({
+      ...emptyQuestion,
+      question_type: question.question_type,
+      question_text: question.question_text,
+      optA: options[0] ?? "",
+      optB: options[1] ?? "",
+      optC: options[2] ?? "",
+      optD: options[3] ?? "",
+      optE: options[4] ?? "",
+      correct_option: String.fromCharCode(65 + Math.max(0, options.indexOf(question.correct_answer ?? ""))),
+      explanation: question.explanation ?? "",
+      grading_guide: question.grading_guide ?? "",
+      points: question.points ?? 10,
+    });
     setIsCreateQuestionModalOpen(true);
   };
   const submitQuestion = async (event:React.FormEvent) => {
@@ -607,9 +888,14 @@ export function ProgramBuilderPage() {
     const targetId=questionTarget==='quiz'?managingLesson?.id:managingBankId;
     if(!targetId)return;
     const payload={question_type:questionForm.question_type,question_text:questionForm.question_text.trim(),options:essay?[]:options,correct_answer:essay?null:correct,explanation:questionForm.explanation.trim()||null,grading_guide:essay?questionForm.grading_guide.trim()||null:null,points:questionForm.points};
+    if (!questionTarget) return;
     const saved=await submit(async()=>{
-      const result=editingQuestionId?await supabase.from(table).update(payload).eq('id',editingQuestionId):await supabase.from(table).insert({...payload,...(questionTarget==='quiz'?{lesson_id:targetId,order_no:quizQuestions.length+1}:{question_bank_id:targetId})});
-      if(!result.error){const refreshed=await supabase.from(table).select('*').eq(questionTarget==='quiz'?'lesson_id':'question_bank_id',targetId).order(questionTarget==='quiz'?'order_no':'created_at');if(!refreshed.error){if(questionTarget==='quiz')setQuizQuestions(refreshed.data||[]);else setBankItems(refreshed.data||[]);}}
+      const result = editingQuestionId
+        ? await supabase.from(table).update(payload).eq("id", editingQuestionId)
+          .eq(questionTarget === "quiz" ? "lesson_id" : "question_bank_id", targetId).select("id").single()
+        : await supabase.from(table).insert({ ...payload, ...(questionTarget === "quiz"
+          ? { lesson_id: targetId, order_no: lastQuizOrder + 1 } : { question_bank_id: targetId }) });
+      if (!result.error) await reloadQuestions(questionTarget, targetId);
       return result;
     },'Butir soal tersimpan.');
     if(saved){setQuestionForm(emptyQuestion);setEditingQuestionId(null);setIsCreateQuestionModalOpen(false);}
@@ -617,11 +903,8 @@ export function ProgramBuilderPage() {
 
   const submitImportBank = async () => {
     if (!managingLesson) return;
-    const selectedIds = Object.keys(selectedBankItems).filter(k => selectedBankItems[k]);
-    if (selectedIds.length === 0) return setIsBankSelectModalOpen(false);
-
-    const itemsToImport = allBankItems.filter(i => selectedIds.includes(i.id));
-    const startOrder = quizQuestions.length;
+    const itemsToImport = allBankItems.filter((item) => selectedBankItems[item.id]);
+    if (!itemsToImport.length) return;
     const payloads = itemsToImport.map((item, idx) => ({
       lesson_id: managingLesson.id,
       question_type: item.question_type,
@@ -631,26 +914,18 @@ export function ProgramBuilderPage() {
       explanation: item.explanation,
       grading_guide: item.grading_guide,
       points: Number(item.points || 10),
-      order_no: startOrder + idx + 1
+      order_no: lastQuizOrder + idx + 1
     }));
 
     const saved=await submit(async () => {
       const res = await supabase.from("quiz_questions").insert(payloads);
-      if (!res.error) {
-        const { data } = await supabase.from("quiz_questions").select("*").eq("lesson_id", managingLesson.id).order("order_no");
-        setQuizQuestions(data || []);
-      }
+      if (!res.error) await reloadQuestions("quiz", managingLesson.id);
       return res;
     }, `${itemsToImport.length} soal berhasil diimpor.`);
     if(saved)setIsBankSelectModalOpen(false);
   };
 
   /* ── URL Preview Helper ── */
-  const getLessonSources = (lessonId: string) =>
-    documentFiles
-      .filter((doc) => doc.lesson_id === lessonId)
-      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-
   const addMaterialLink = () => {
     setMaterialLinks((current) => [...current, createMaterialLinkDraft()]);
   };
@@ -671,9 +946,14 @@ export function ProgramBuilderPage() {
   };
 
   const deleteMaterialSource = async (doc: DocumentFile) => {
+    if (doc.source_type === "external_link") {
+      if (await askDelete(`Lepas tautan "${doc.display_name}" saat materi disimpan?`)) removeMaterialLink(doc.id);
+      return;
+    }
     if (!await askDelete(`Hapus sumber materi "${doc.display_name}"?`)) return;
 
-    const { error } = await supabase.from("document_files").delete().eq("id", doc.id);
+    const { error } = await supabase.from("document_files").delete()
+      .eq("id", doc.id).eq("lesson_id", doc.lesson_id).select("id").single();
     if (error) {
       setErrorMessage(error.message);
       return;
@@ -683,24 +963,47 @@ export function ProgramBuilderPage() {
     setMessage("Sumber materi berhasil dihapus.");
   };
 
-  const renderUrlPreview = (url: string) => {
-    if(!isHttpUrl(url))return <p className="text-xs text-red-700">Masukkan tautan http atau https yang valid.</p>;
-    const lower = url.toLowerCase();
-    if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
-      const videoId = lower.includes("youtu.be")
-        ? url.split("youtu.be/")[1]?.split("?")[0]
-        : url.split("v=")[1]?.split("&")[0];
-      return <iframe className="w-full aspect-video rounded-lg" src={`https://www.youtube.com/embed/${videoId}`} allowFullScreen title="YouTube Preview" />;
+  const openStoredFile = async (doc: DocumentFile) => {
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      setErrorMessage("Izinkan tab baru untuk membuka dokumen.");
+      return;
     }
-    if (lower.endsWith(".mp4") || lower.endsWith(".webm")) return <video className="w-full aspect-video rounded-lg bg-black" controls src={url} />;
-    if (lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".ogg")) return <audio className="w-full mt-2" controls src={url} />;
-    if (lower.includes("drive.google.com")) {
-      const previewUrl = url.replace(/\/view.*$/, "/preview");
-      return <iframe className="w-full h-64 rounded-lg border" src={previewUrl} title="Google Drive Preview" />;
+    tab.opener = null;
+    setOpeningSource(doc.id);
+    setErrorMessage(null);
+    try {
+      const { signedUrl } = await requestSignedDownloadUrl(doc.id);
+      if (!isHttpUrl(signedUrl)) throw new Error("Tautan dokumen tidak valid.");
+      tab.location.replace(signedUrl);
+    } catch {
+      tab.close();
+      setErrorMessage("Dokumen belum dapat dibuka. Coba lagi.");
+    } finally {
+      setOpeningSource(null);
+    }
+  };
+
+  const renderUrlPreview = (url: string) => {
+    if (!isHttpUrl(url)) return <p className="text-xs text-red-700">Masukkan tautan http atau https yang valid.</p>;
+    const source = new URL(url);
+    const path = source.pathname.toLowerCase();
+    const host = source.hostname.replace(/^(www\.|m\.)/, "");
+    const videoId = host === "youtu.be" ? source.pathname.split("/")[1]
+      : host === "youtube.com" ? source.searchParams.get("v") ?? source.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)?.[1]
+      : undefined;
+    if (videoId && /^[\w-]{11}$/.test(videoId)) {
+      return <iframe className="w-full aspect-video rounded-lg" loading="lazy" src={`https://www.youtube.com/embed/${videoId}`} allowFullScreen title="Pratinjau YouTube" />;
+    }
+    if (/\.(mp4|webm)$/.test(path)) return <video className="w-full aspect-video rounded-lg bg-black" controls preload="metadata" src={url} />;
+    if (/\.(mp3|wav|ogg)$/.test(path)) return <audio className="w-full mt-2" controls preload="metadata" src={url} />;
+    const driveId = host === "drive.google.com" ? source.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] : undefined;
+    if (driveId) {
+      return <iframe className="w-full h-64 rounded-lg border" loading="lazy" src={`https://drive.google.com/file/d/${driveId}/preview`} title="Pratinjau Google Drive" />;
     }
     return (
       <div className="p-4 text-center text-sm text-muted-foreground">
-        Preview otomatis tidak tersedia. <a href={url} target="_blank" rel="noreferrer" className="text-primary hover:underline font-medium">Buka Tautan ↗</a>
+        <a href={url} target="_blank" rel="noreferrer" className="text-primary underline font-medium">Buka tautan di tab baru ↗</a>
       </div>
     );
   };
@@ -709,8 +1012,9 @@ export function ProgramBuilderPage() {
   const renderFilePreview = (filename: string, url = "") => {
     const lowerName = filename.toLowerCase();
     if (!url && !filename) return null;
-    if (lowerName.endsWith(".mp4") || lowerName.endsWith(".webm")) return <video className="w-full aspect-video rounded-lg bg-black" controls src={url} />;
-    if (lowerName.endsWith(".mp3") || lowerName.endsWith(".wav") || lowerName.endsWith(".ogg")) return <audio className="w-full mt-2" controls src={url} />;
+    if (url && /\.(jpg|jpeg|png|webp)$/.test(lowerName)) {
+      return <img className="max-h-64 w-full rounded-lg object-contain" loading="lazy" src={url} alt={filename} />;
+    }
     return (
       <div className="p-4 text-center text-sm">
         <div className="flex items-center justify-center gap-2 font-medium"><FileText className="h-5 w-5 text-primary opacity-70" />{filename}</div>
@@ -738,9 +1042,14 @@ export function ProgramBuilderPage() {
         url: link.url.trim(),
       }))
       .filter((link) => link.url.length > 0);
+    const previousSources = new Map(materialSources.get(editingLessonId ?? "")?.map((doc) => [doc.id, doc]));
+    const firstParticipantLink = cleanedMaterialLinks.find((link) => {
+      const existing = previousSources.get(link.id);
+      return !existing || (existing.access_level === "enrolled" && existing.status === "active");
+    });
     const primaryExternalUrl = lessonForm.lesson_type === "live_session"
       ? lessonForm.external_url.trim() || null
-      : cleanedMaterialLinks[0]?.url ?? null;
+      : firstParticipantLink?.url ?? null;
     const shouldOpenBoardAfterSave = lessonForm.lesson_type === "board" && !editingLessonId;
     const payload = {
       module_id: lessonForm.module_id,
@@ -794,7 +1103,21 @@ export function ProgramBuilderPage() {
       const linksToSave=cleanedMaterialLinks.map(link=>({...link,id:/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(link.id)?link.id:crypto.randomUUID()}));
       if(linksToSave.length){
         setMaterialLinks(linksToSave);
-        const {error:linkError}=await supabase.from('document_files').upsert(linksToSave.map(link=>({id:link.id,lesson_id:lessonIdToUse,source_type:'external_link',storage_provider:'external',external_url:link.url,display_name:link.label||link.url,file_category:link.category,access_level:'enrolled',status:'active',uploaded_by:user?.id||null})),{onConflict:'id'});
+        const { error: linkError } = await supabase.from("document_files").upsert(linksToSave.map((link) => {
+          const existing = previousSources.get(link.id);
+          return {
+            id: link.id,
+            lesson_id: lessonIdToUse,
+            source_type: "external_link",
+            storage_provider: "external",
+            external_url: link.url,
+            display_name: link.label || link.url,
+            file_category: link.category,
+            access_level: existing?.access_level ?? "enrolled",
+            status: existing?.status ?? "active",
+            uploaded_by: existing ? existing.uploaded_by : user?.id ?? null,
+          };
+        }), { onConflict: "id" });
         if(linkError){setErrorMessage(`Materi tersimpan, tetapi tautan belum lengkap: ${linkError.message}`);setIsSubmitting(false);return;}
         setMaterialLinks(linksToSave);
       }
@@ -848,23 +1171,31 @@ export function ProgramBuilderPage() {
     await loadData(true);
     setIsSubmitting(false);
     if(wasNew&&lessonModalMode==='kuis')void manageQuestions({...payload,id:lessonIdToUse} as Lesson);
-    if (shouldOpenBoardAfterSave) navigate(`${boardEditorPrefix}/board/${lessonIdToUse}`);
+    if (shouldOpenBoardAfterSave) navigate(lessonToolPath("board", lessonIdToUse));
   };
 
   /* ───────────────── Render ───────────────── */
 
-  if (isLoading && !program) {
+  if (isLoading || (program && program.id !== programId)) {
     return (
-      <div className="page-stack flex items-center justify-center min-h-[40vh]">
+      <div className="page-stack flex items-center justify-center min-h-[40vh]" role="status">
         <div className="text-center space-y-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-r-transparent mx-auto" />
-          <p className="text-muted-foreground text-sm">Memuat detail program...</p>
+          <div className="h-8 w-8 motion-safe:animate-spin rounded-full border-4 border-primary border-r-transparent mx-auto" aria-hidden="true" />
+          <p className="text-muted-foreground text-sm">Memuat detail program…</p>
         </div>
       </div>
     );
   }
 
-  if (loadError) return <div className="page-stack"><p className="program-error" role="alert">{loadError}</p><div className="flex gap-2"><Button variant="outline" onClick={()=>navigate(directoryPath)}>Daftar program</Button><Button onClick={()=>void loadData()}>Coba lagi</Button></div></div>;
+  if (loadError && !program) return (
+    <div className="page-stack">
+      <p className="program-error" role="alert">{loadError}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" asChild><Link to={directoryPath}>Daftar program</Link></Button>
+        <Button onClick={() => void loadData()}>Coba lagi</Button>
+      </div>
+    </div>
+  );
   if (!program) {
     return (
       <div className="page-stack space-y-4">
@@ -880,18 +1211,45 @@ export function ProgramBuilderPage() {
     );
   }
 
-  const statusMeta = programStatusMeta[program.status] ?? programStatusMeta.draft;
-  const currentSection=programTabSegments[activeTab] as ProgramSection;
-  const navigateSection=(target:ProgramSection)=>navigate(programSectionPath(workspaceBase,program.id,target,directoryPath));
+  const currentSection = programTabSegments[activeTab];
+  const sectionPath = (target: ProgramSection, filters?: Record<string, string>) => {
+    const path = programSectionPath(workspaceBase, program.id, target, directoryPath, reviewReturn);
+    return filters ? path + (path.includes("?") ? "&" : "?") + new URLSearchParams(filters) : path;
+  };
+  const admissionReviewPath = programAdmissionReviewPath(workspaceBase, program.id, sectionPath("pendaftaran"));
+  const scheduled = program.curriculum_model === "angkatan" || classes.length > 0;
   const selectedLessonModule = modules.find(module=>module.id===lessonForm.module_id);
+  const participantReturn = getProgramSectionPath("peserta");
+  const savedSources = (materialSources.get(editingLessonId ?? "") ?? []).filter(
+    (source) => source.source_type !== "external_link" || materialLinks.some((link) => link.id === source.id),
+  );
 
   return (
     <div className="page-stack w-full max-w-none program-workspace">
-      {/* ── Header ── */}
-      <nav aria-label="Jejak navigasi" className="admin-breadcrumb"><button type="button" onClick={() => navigate(directoryPath)}>Program</button><span aria-hidden="true">/</span><span>{program.name}</span></nav>
-      <PageHeader title={program.name} eyebrow={`${program.code} · ${statusMeta.label}`} actions={<><Button variant="outline" onClick={()=>void loadData(true)} aria-label="Muat ulang program"><RefreshCw size={16}/></Button>{canManageProgram&&<Button asChild variant="outline"><Link to={`${workspaceBase}/keuangan?tab=invoices&program=${program.id}`}>Tagihan & pembayaran</Link></Button>}{canManageProgram&&<Button asChild variant="outline"><Link to={`${workspaceBase}/pengumuman?program=${program.id}`}>Pengumuman</Link></Button>}{canManageProgram&&<Button variant="outline" onClick={()=>setIsSettingsOpen(true)}><Settings size={16}/>Pengaturan</Button>}</>}/>
-      {workspaceBase === '/system' && <div className="content-builder-return"><Button asChild size="sm" variant="outline"><Link to={searchParams.get('reviewReturn')?.startsWith('/system/konten?') ? searchParams.get('reviewReturn')! : `/system/konten?program=${program.id}`}><FileText size={15}/>Review konten<ArrowUpRight size={14}/></Link></Button></div>}
-      <ProgramNavigation basePath={workspaceBase} programId={program.id} section={currentSection} scheduled={program.curriculum_model==="angkatan"||classes.length>0} returnTo={directoryPath} admin={canManageProgram}/>
+      <ProgramWorkspaceHeader program={program} section={currentSection} directory={directoryPath} actions={
+        <>
+          <Button variant="outline" disabled={isRefreshing} onClick={() => void loadData(true)} aria-label={isRefreshing ? "Memuat ulang program" : "Muat ulang program"} title="Muat ulang program">
+            <RefreshCw size={16} className={isRefreshing ? "motion-safe:animate-spin" : undefined} aria-hidden="true" />
+          </Button>
+          {reviewReturn && <Button asChild variant="outline"><Link to={reviewReturn}><ArrowLeft size={15} />Tinjauan konten</Link></Button>}
+          {canManageProgram && <>
+            <Button variant="outline" onClick={() => setIsSettingsOpen(true)}><Settings size={16} />Pengaturan</Button>
+            <details key={currentSection} className="program-related">
+              <summary>Tautan terkait <ChevronDown size={16} aria-hidden="true" /></summary>
+              <div>
+                {workspaceBase === "/system" && !reviewReturn && <Link to={`/system/konten?program=${program.id}`}>Tinjauan konten <ArrowUpRight size={14} /></Link>}
+                <Link to={`${workspaceBase}/keuangan?tab=invoices&program=${program.id}`}>Tagihan &amp; pembayaran <ArrowUpRight size={14} /></Link>
+                <Link to={`${workspaceBase}/pengumuman?program=${program.id}`}>Pengumuman <ArrowUpRight size={14} /></Link>
+              </div>
+            </details>
+          </>}
+        </>
+      } />
+      <ProgramNavigation basePath={workspaceBase} programId={program.id} section={currentSection} scheduled={scheduled} returnTo={directoryPath} reviewReturn={reviewReturn} admin={canManageProgram} />
+      {loadError && <div className="program-error flex flex-wrap items-center justify-between gap-3" role="alert">
+        <span>{loadError} Data terakhir masih ditampilkan.</span>
+        <Button variant="outline" size="sm" onClick={() => void loadData(true)}>Coba lagi</Button>
+      </div>}
       <div>
         <div className="min-w-0 space-y-6">
 
@@ -919,251 +1277,317 @@ export function ProgramBuilderPage() {
         <ProgramDetailSection
           program={program}
           summary={programSummary}
-          onNavigate={navigateSection}
+          sectionPath={sectionPath}
+          workspace={workspaceBase}
           onSettings={canManageProgram?()=>setIsSettingsOpen(true):undefined}
         />
       )}
 
       {/* ═══════════════ TAB: ANGKATAN ═══════════════ */}
-      {activeTab === "angkatan" && (program.curriculum_model === "angkatan"||classes.length>0) && (
-        <>
-          <div className="flex flex-wrap gap-3 mb-6">
-            <Button onClick={() => { setEditingBatchId(null); setBatchForm(emptyBatch); setIsBatchModalOpen(true); }} className="shadow-sm">
-              <Plus className="h-4 w-4 mr-2" /> Tambah Angkatan
-            </Button>
-            <Button variant="outline" onClick={() => { setEditingClassId(null); setClassForm(emptyClass); setIsClassModalOpen(true); }} className="shadow-sm">
-              <Plus className="h-4 w-4 mr-2" /> Tambah Kelas
-            </Button>
-            <Button variant="outline" onClick={() => { setEditingHalaqahId(null); setHalaqahForm(emptyHalaqah); setIsHalaqahModalOpen(true); }} className="shadow-sm">
-              <Plus className="h-4 w-4 mr-2" /> Tambah Halaqah
-            </Button>
-          </div>
+      {activeTab === "angkatan" && scheduled && (
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="angkatan-kelas" actions={canManageProgram && <>
+            <Button onClick={() => { setEditingBatchId(null); setBatchForm(emptyBatch); setIsBatchModalOpen(true); }}><Plus size={16} />Tambah angkatan</Button>
+            <Button variant="outline" onClick={() => { setEditingClassId(null); setClassForm(emptyClass); setIsClassModalOpen(true); }}><Plus size={16} />Tambah kelas</Button>
+            <Button variant="outline" disabled={!classes.some((item) => item.status === "active")}
+              onClick={() => { setEditingHalaqahId(null); setHalaqahForm(emptyHalaqah); setIsHalaqahModalOpen(true); }}><Plus size={16} />Tambah halaqah</Button>
+          </>} />
+          {batches.length === 0 ? (
+            <div className="program-panel">
+              <h3>Belum ada angkatan</h3>
+              <p className="mt-1 text-sm text-muted-foreground">Gunakan angkatan untuk mengelompokkan kelas berdasarkan periode belajar.</p>
+            </div>
+          ) : (
+            <div className="program-cohort-grid">
+              {batches.map((batch) => (
+                <article key={batch.id} className="program-panel">
+                  <header>
+                    <div><h3>{batch.name}</h3><p>{batch.code}</p></div>
+                    <span className={'program-status program-status--' + batch.status}>{({ active: "Aktif", draft: "Draf", archived: "Diarsipkan" })[batch.status]}</span>
+                  </header>
+                  <p className="text-sm text-muted-foreground">
+                    {batch.start_date ? new Date(batch.start_date).toLocaleDateString("id-ID") : "Mulai belum diatur"}
+                    {batch.end_date && ' – ' + new Date(batch.end_date).toLocaleDateString("id-ID")}
+                  </p>
+                  <footer className="flex flex-wrap items-center justify-between gap-2 mt-3">
+                    <span className="text-sm">{classes.filter((item) => item.batch_id === batch.id).length} kelas</span>
+                    {canManageProgram && <Button variant="outline" size="sm" aria-label={'Ubah angkatan ' + batch.name}
+                      onClick={() => {
+                        setEditingBatchId(batch.id);
+                        setBatchForm({ code: batch.code, name: batch.name, start_date: batch.start_date ?? "", end_date: batch.end_date ?? "", status: batch.status });
+                        setIsBatchModalOpen(true);
+                      }}>Ubah</Button>}
+                  </footer>
+                </article>
+              ))}
+            </div>
+          )}
 
-          <div className="program-cohort-grid">{batches.map(batch=><article key={batch.id} className="program-panel"><header><div><h3>{batch.name}</h3><small>{batch.code}</small></div><span className={`program-status program-status--${batch.status}`}>{({active:'Aktif',draft:'Draf',archived:'Arsip'} as Record<string,string>)[batch.status]}</span></header><p className="text-xs text-muted-foreground">{batch.start_date?new Date(batch.start_date).toLocaleDateString('id-ID'):'Mulai belum diatur'}{batch.end_date?` – ${new Date(batch.end_date).toLocaleDateString('id-ID')}`:''}</p><footer className="flex items-center justify-between mt-3"><span className="text-sm">{classes.filter(group=>group.batch_id===batch.id).length} kelas</span><Button variant="outline" size="sm" onClick={()=>{setEditingBatchId(batch.id);setBatchForm({code:batch.code,name:batch.name,start_date:batch.start_date??'',end_date:batch.end_date??'',status:batch.status});setIsBatchModalOpen(true);}}>Ubah</Button></footer></article>)}</div>
-          {/* Ringkasan Kelas */}
           <Card>
-            <CardHeader className="program-section-heading"><CardTitle>Kelas & halaqah</CardTitle>{canManageProgram&&<Button disabled={!classes.length} onClick={()=>setPlacement({})}><Users size={15}/>Tempatkan peserta</Button>}</CardHeader>
+            <CardHeader className="program-section-heading">
+              <CardTitle>Kelas &amp; halaqah</CardTitle>
+              <div className="program-workspace-actions">
+                <Button asChild variant="outline"><Link to={getProgramSectionPath("peserta")}>Daftar peserta</Link></Button>
+                {canManageProgram && <Button disabled={!classes.some((item) => item.status === "active")} onClick={() => setPlacement({})}><Users size={16} />Tempatkan peserta</Button>}
+              </div>
+            </CardHeader>
             <CardContent>
               {classes.length === 0 ? (
-                <div className="text-center p-8 text-muted-foreground border rounded-lg border-dashed">Belum ada kelas di program ini.</div>
+                <EmptyState title="Belum ada kelas" description="Tambahkan kelas untuk mengatur pengajar dan penempatan peserta." />
               ) : (
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr><th>Kelas</th><th>Angkatan</th><th>Pengajar</th><th>Halaqah</th><th>Aksi</th></tr>
-                    </thead>
+                <div className="table-wrap program-responsive-table">
+                  <table className="data-table" aria-label="Daftar kelas dan halaqah">
+                    <thead><tr><th scope="col">Kelas</th><th scope="col">Angkatan</th><th scope="col">Pengajar</th><th scope="col">Halaqah</th>{canManageProgram && <th scope="col">Aksi</th>}</tr></thead>
                     <tbody>
-                      {classes.map(cl => (
-                        <tr key={cl.id}>
-                          <td className="font-medium">{cl.name}<small className="block text-muted-foreground">{cl.code} · {cl.capacity?`${cl.capacity} tempat`:"Tanpa batas kapasitas"} · {cl.status==='active'?'Aktif':'Arsip'}</small></td>
-                          <td>{batches.find(b => b.id === cl.batch_id)?.name ?? "-"}</td>
-                          <td>{staff.find(s => s.id === cl.teacher_user_id)?.full_name ?? "-"}</td>
-                          <td>{classScopedHalaqahs.filter(h => h.class_id === cl.id).map(h => <button key={h.id} className="program-halaqah-chip" onClick={()=>{setEditingHalaqahId(h.id);setHalaqahForm({class_id:h.class_id,code:h.code,name:h.name,capacity:h.capacity?.toString()??'',mentor_user_id:h.mentor_user_id??'',status:h.status});setIsHalaqahModalOpen(true);}}>{h.name}<Edit2 size={12}/></button>)}</td><td><div className="flex gap-2"><Button variant="outline" size="sm" onClick={()=>{setEditingClassId(cl.id);setClassForm({batch_id:cl.batch_id??'',code:cl.code,name:cl.name,capacity:cl.capacity?.toString()??'',teacher_user_id:cl.teacher_user_id??'',status:cl.status});setIsClassModalOpen(true);}}>Ubah</Button>{canManageProgram&&<Button variant="outline" size="sm" disabled={cl.status!=='active'} onClick={()=>setPlacement({classId:cl.id})}>Tempatkan</Button>}</div></td>
-                        </tr>
-                      ))}
+                      {classes.map((classRow) => {
+                        const groups = halaqahs.filter((halaqah) => halaqah.class_id === classRow.id);
+                        return (
+                          <tr key={classRow.id}>
+                            <td data-label="Kelas"><strong>{classRow.name}</strong><small className="block text-muted-foreground">{classRow.code} · {classRow.capacity ? classRow.capacity + ' tempat' : "Kapasitas bebas"} · {classRow.status === "active" ? "Aktif" : "Diarsipkan"}</small></td>
+                            <td data-label="Angkatan">{batches.find((batch) => batch.id === classRow.batch_id)?.name ?? "—"}</td>
+                            <td data-label="Pengajar">{staff.find((profile) => profile.id === classRow.teacher_user_id)?.full_name ?? "—"}</td>
+                            <td data-label="Halaqah">
+                              {!groups.length && "—"}
+                              {groups.map((halaqah) => canManageProgram ?
+                                <button key={halaqah.id} type="button" className="program-halaqah-chip" aria-label={'Ubah halaqah ' + halaqah.name}
+                                  onClick={() => {
+                                    setEditingHalaqahId(halaqah.id);
+                                    setHalaqahForm({ class_id: halaqah.class_id, code: halaqah.code, name: halaqah.name, capacity: halaqah.capacity?.toString() ?? "", mentor_user_id: halaqah.mentor_user_id ?? "", status: halaqah.status });
+                                    setIsHalaqahModalOpen(true);
+                                  }}>{halaqah.name}<Edit2 size={13} aria-hidden="true" /></button>
+                                : <span key={halaqah.id} className="program-halaqah-chip">{halaqah.name}</span>)}
+                            </td>
+                            {canManageProgram && <td data-label="Aksi">
+                              <div className="program-workspace-actions">
+                                <Button variant="outline" size="sm" aria-label={'Ubah kelas ' + classRow.name} onClick={() => {
+                                  setEditingClassId(classRow.id);
+                                  setClassForm({ batch_id: classRow.batch_id ?? "", code: classRow.code, name: classRow.name, capacity: classRow.capacity?.toString() ?? "", teacher_user_id: classRow.teacher_user_id ?? "", status: classRow.status });
+                                  setIsClassModalOpen(true);
+                                }}>Ubah</Button>
+                                <Button variant="outline" size="sm" disabled={classRow.status !== "active"} onClick={() => setPlacement({ classId: classRow.id })}>Tempatkan</Button>
+                              </div>
+                            </td>}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               )}
             </CardContent>
           </Card>
-        </>
+        </section>
       )}
 
       {/* ═══════════════ TAB: KURIKULUM ═══════════════ */}
       {activeTab === "kurikulum" && (
-        <>
-          <div className="flex flex-wrap gap-3 mb-6">
-            <Button onClick={() => { setModuleForm(emptyModule); setEditingModuleId(null); setIsModuleModalOpen(true); }} className="shadow-sm">
-              <Plus className="h-4 w-4 mr-2" /> Tambah Mata Pelajaran
-            </Button>
-            <Button variant="outline" onClick={() => { setLevelForm(emptyLevel); setIsLevelModalOpen(true); }} className="shadow-sm">
-              <Plus className="h-4 w-4 mr-2" /> Tambah Tahapan (Level)
-            </Button>
-          </div>
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="kurikulum" actions={canEditLearning && modules.length > 0 && (
+            <Button onClick={() => openModuleForm()}><Plus size={16} />Tambah mata pelajaran</Button>
+          )} />
 
-          {/* Struktur Kurikulum */}
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Struktur Kurikulum Program</CardTitle>
-              <Badge variant="outline">{modules.length} Mata Pelajaran · {lessons.length} Materi</Badge>
-            </CardHeader>
-            <CardContent>
-              {modules.length === 0 ? (
-                <div className="text-center p-12 text-muted-foreground border rounded-lg border-dashed">
-                  <BookOpen className="h-12 w-12 mx-auto mb-3 opacity-20" />
-                  <p>Belum ada Mata Pelajaran.</p>
-                  <p className="text-sm">Buat Mata Pelajaran di form di atas.</p>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {moduleTree.map(({ module, lessons: moduleLessons }) => (
-                    <div className="rounded-xl border shadow-sm bg-card overflow-hidden" key={module.id}>
-                      {/* Module Header */}
-                      <div className="program-module-header">
-                        <div className="flex items-center justify-between gap-2">
-                          <button type="button" className="program-module-toggle" aria-expanded={Boolean(expandedModules[module.id])} onClick={()=>toggleModule(module.id)}>
-                            {expandedModules[module.id] ? <ChevronDown className="h-5 w-5 text-primary shrink-0" /> : <ChevronRight className="h-5 w-5 text-muted-foreground shrink-0" />}
-                            <div className="min-w-0">
-                              <h3 className="font-semibold text-base text-foreground flex items-center gap-2">
-                                <BookOpen className="h-4 w-4 text-primary shrink-0" />
-                                <span className="truncate">{module.code} - {module.title}</span>
-                              </h3>
-                              {module.levels && (
-                                <p className="text-xs text-muted-foreground mt-0.5">Tahapan: <span className="text-primary font-medium">{module.levels.name}</span></p>
-                              )}
-                            </div>
-                          </button>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <Badge variant="outline" className="bg-white text-xs">{moduleLessons.length} materi</Badge>
-                            <Button variant="ghost" className="h-8 w-8 p-0 text-blue-500 hover:bg-blue-50 rounded-full" aria-label={`Ubah mata pelajaran ${module.title}`} onClick={(e) => { e.stopPropagation(); setModuleForm({ parent_module_id: module.parent_module_id || "", level_id: module.level_id || "", code: module.code, title: module.title, order_no: module.order_no.toString() }); setEditingModuleId(module.id); setIsModuleModalOpen(true); }}>
-                              <Edit2 className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button variant="ghost" className="h-8 w-8 p-0 text-red-500 hover:bg-red-50 rounded-full" aria-label={`Hapus mata pelajaran ${module.title}`} onClick={(e) => { e.stopPropagation(); void deleteModule(module.id); }}>
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
+          {(canManageProgram || levels.length > 0) && (
+            <details className="program-disclosure">
+              <summary>Tahapan belajar <span>{levels.length} tahap</span></summary>
+              <div className="program-levels">
+                {levels.length === 0 && <p className="text-sm text-muted-foreground">Tambahkan tahapan untuk mengelompokkan mata pelajaran.</p>}
+                {levels.map((level) => (
+                  <div className="program-level-row" key={level.id}>
+                    <div>
+                      <strong>{level.name}</strong>
+                      <p>{level.code} · Urutan {level.order_no} · {modules.filter((module) => module.level_id === level.id).length} mata pelajaran</p>
+                    </div>
+                    <div className="program-workspace-actions">
+                      {modules.some((module) => module.level_id === level.id) && (
+                        <Button variant="ghost" size="sm" onClick={() => {
+                          setCurriculumSearch("");
+                          setCurriculumStatus("all");
+                          setCurriculumLevel(level.id);
+                          setExpandedModules({});
+                          document.getElementById("curriculum-level")?.focus();
+                        }}>Lihat materi</Button>
+                      )}
+                      {canManageProgram && <Button variant="outline" size="sm" onClick={() => openLevelForm(level)} aria-label={`Ubah tahap ${level.name}`}>Ubah</Button>}
+                    </div>
+                  </div>
+                ))}
+                {canManageProgram && <Button variant="outline" onClick={() => openLevelForm()}><Plus size={16} />Tambah tahapan</Button>}
+              </div>
+            </details>
+          )}
 
-                      {/* Module Content (Expanded) */}
-                      {expandedModules[module.id] && (
-                        <div>
-                          {moduleLessons.length === 0 ? (
-                            <div className="p-6 text-center text-sm text-muted-foreground">Belum ada materi di mata pelajaran ini.</div>
-                          ) : (
-                            <div className="divide-y border-t bg-background">
-                              {moduleLessons.map(lesson => (
-                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 hover:bg-muted/30 transition-colors" key={lesson.id}>
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div className="h-9 w-9 rounded-full bg-muted flex items-center justify-center shrink-0">{getLessonIcon(lesson.lesson_type)}</div>
+          {moduleTree.length === 0 ? (
+            <EmptyState title="Belum ada mata pelajaran" description="Buat mata pelajaran, lalu tambahkan materi, tugas, atau ujian."
+              action={canEditLearning && <Button onClick={() => openModuleForm()}><Plus size={16} />Tambah mata pelajaran</Button>} />
+          ) : (
+            <>
+              <div className="program-curriculum-toolbar">
+                <label className="program-filter-label">
+                  Cari di kurikulum
+                  <span className="program-filter-search">
+                    <Search aria-hidden="true" size={17} />
+                    <Input type="search" placeholder="Judul, kode, atau tahapan" value={curriculumSearch}
+                      onChange={(event) => { setCurriculumSearch(event.target.value); setExpandedModules({}); }} />
+                  </span>
+                </label>
+                <label className="program-filter-label">
+                  Status materi
+                  <select className="field-control" value={curriculumStatus}
+                    onChange={(event) => { setCurriculumStatus(event.target.value as LessonVisibilityStatus | "all"); setExpandedModules({}); }}>
+                    <option value="all">Semua status</option>
+                    {Object.entries(lessonStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                {levels.length > 0 && <label className="program-filter-label">
+                  Tahapan
+                  <select id="curriculum-level" className="field-control" value={selectedLevel} onChange={(event) => {
+                    setCurriculumLevel(event.target.value);
+                    setExpandedModules({});
+                  }}>
+                    <option value="all">Semua tahapan</option>
+                    <option value="unassigned">Tanpa tahapan</option>
+                    {levels.map((level) => <option key={level.id} value={level.id}>{level.name}</option>)}
+                  </select>
+                </label>}
+                {filteringCurriculum && <Button variant="outline" onClick={resetCurriculumFilters}>Reset filter</Button>}
+              </div>
+              <p className="program-curriculum-count" role="status">
+                {visibleModules.length} mata pelajaran · {visibleModules.reduce((total, row) => total + row.lessons.length, 0)} materi
+                {filteringCurriculum ? " ditemukan" : ' · ' + programSummary.publishedLessons + ' terbit'}
+              </p>
+              {visibleModules.length === 0 && (
+                <EmptyState title="Materi tidak ditemukan" description="Coba kata kunci, tahapan, atau status lain." />
+              )}
+              {visibleModules.map(({ module, lessons: moduleLessons }, index) => {
+                const expanded = expandedModules[module.id] ?? (filteringCurriculum || index === 0);
+                const parent = modules.find((item) => item.id === module.parent_module_id);
+                const moduleDetails = [module.code, module.levels?.name, parent?.title, moduleLessons.length + ' materi'];
+                return (
+                  <article className="program-module-card" key={module.id}>
+                    <div className="program-module-header">
+                      <h3 className="min-w-0 flex-1">
+                        <button id={`module-toggle-${module.id}`} type="button" className="program-module-toggle" aria-expanded={expanded} aria-controls={'materi-' + module.id}
+                          onClick={() => setExpandedModules((current) => ({ ...current, [module.id]: !expanded }))}>
+                          <span className="program-module-icon"><BookOpen size={19} aria-hidden="true" /></span>
+                          <span className="min-w-0">
+                            <span className="program-module-title">{module.title}</span>
+                            <span className="program-module-meta">{moduleDetails.filter(Boolean).join(" · ")}</span>
+                          </span>
+                          <ChevronDown className="program-module-chevron" size={17} aria-hidden="true" />
+                        </button>
+                      </h3>
+                      {canEditLearning && <div className="program-module-actions">
+                        <Button variant="ghost" size="icon" aria-label={'Ubah mata pelajaran ' + module.title} onClick={() => openModuleForm(module)}><Edit2 size={16} /></Button>
+                        <Button variant="ghost" size="icon" className="program-destructive-action" aria-label={'Hapus mata pelajaran ' + module.title} onClick={() => void deleteModule(module.id)}><Trash2 size={16} /></Button>
+                      </div>}
+                    </div>
+                    <div id={'materi-' + module.id} hidden={!expanded}>
+                      {expanded && <>
+                        {moduleLessons.length === 0 ? (
+                          <p className="program-module-empty">Belum ada materi di mata pelajaran ini.</p>
+                        ) : (
+                          <ul className="program-lesson-list">
+                            {moduleLessons.map((lesson) => {
+                              const documents = materialSources.get(lesson.id) ?? [];
+                              const sourceCount = documents.length + Number(Boolean(lesson.external_url) && !documents.some((document) => document.external_url === lesson.external_url));
+                              const release = lesson.release_at && new Date(lesson.release_at);
+                              return (
+                                <li className="program-lesson-row" key={lesson.id}>
+                                  <div className="program-lesson-identity">
+                                    <span className="program-lesson-icon" aria-hidden="true">{getLessonIcon(lesson.lesson_type)}</span>
                                     <div className="min-w-0">
-                                      <span className="text-sm font-bold text-foreground truncate block">{lesson.title}</span>
-                                      <div className="flex items-center gap-2 mt-0.5">
-                                        <span className="text-xs text-muted-foreground">{lesson.code}</span>
-                                        <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground bg-muted px-1.5 py-0.5 rounded">{({content:"Materi",board:"Papan belajar",assignment:"Tugas",live_session:"Sesi live",quiz:"Kuis",exam:"Ujian"} as Record<string,string>)[lesson.lesson_type]??lesson.lesson_type}</span>
-                                      </div>
+                                      <h4>{lesson.title}</h4>
+                                      <p>{lesson.code} · {lessonTypeLabels[lesson.lesson_type] ?? lesson.lesson_type}{sourceCount > 0 ? ' · ' + sourceCount + ' sumber' : ""}</p>
+                                      {release && Number.isFinite(release.getTime()) && (
+                                        <p>Rilis <time dateTime={release.toISOString()}>{release.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" })}</time></p>
+                                      )}
                                     </div>
                                   </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    {lesson.lesson_type === "assignment" && <Button asChild size="sm" variant="outline"><Link to={`${workspaceBase.startsWith("/teacher") ? "/teacher" : workspaceBase}/tugas/${lesson.id}`}>Pengaturan & pengumpulan tugas</Link></Button>}
-                                    {(lesson.lesson_type === "quiz" || lesson.lesson_type === "exam") && (
-                                      <Button variant="outline" size="sm" className="h-8 text-xs border-orange-200 text-orange-600 hover:bg-orange-50" onClick={() => manageQuestions(lesson)}>
-                                        <BookOpen className="h-3 w-3 mr-1" /> Kelola Soal
-                                      </Button>
-                                    )}
-                                    {lesson.lesson_type === "board" && (
-                                      <Button variant="outline" size="sm" className="h-8 text-xs border-violet-200 text-violet-700 hover:bg-violet-50" onClick={() => navigate(`${boardEditorPrefix}/board/${lesson.id}`)}>
-                                        <Presentation className="h-3 w-3 mr-1" /> Kelola Board
-                                      </Button>
-                                    )}
-                                    <Badge variant={lesson.visibility_status === "published" ? "default" : "secondary"} className="text-xs">{({published:"Terbit",draft:"Draf",locked:"Terkunci",archived:"Diarsipkan"} as Record<string,string>)[lesson.visibility_status]??lesson.visibility_status}</Badge>
-                                    <Button variant="ghost" className="h-8 w-8 p-0 text-blue-500 hover:bg-blue-50 rounded-full" aria-label={`Ubah ${lesson.title}`} onClick={() => editLesson(lesson)}><Edit2 className="h-3.5 w-3.5" /></Button>
-                                    <Button variant="ghost" className="h-8 w-8 p-0 text-red-500 hover:bg-red-50 rounded-full" aria-label={`Hapus ${lesson.title}`} onClick={() => void deleteLesson(lesson.id)}><Trash2 className="h-3.5 w-3.5" /></Button>
+                                  <div className="program-lesson-actions">
+                                    <span className={'program-status program-lesson-status--' + lesson.visibility_status}>{lessonStatusLabels[lesson.visibility_status]}</span>
+                                    {canEditLearning && <>
+                                      {lesson.lesson_type === "assignment" && canManageAssignments && (
+                                        <Button asChild size="sm" variant="outline"><Link to={lessonToolPath("tugas", lesson.id)}>Kelola tugas</Link></Button>
+                                      )}
+                                      {(lesson.lesson_type === "quiz" || lesson.lesson_type === "exam") && (
+                                        <Button variant="outline" size="sm" onClick={() => void manageQuestions(lesson)}>Kelola soal</Button>
+                                      )}
+                                      {lesson.lesson_type === "board" && (
+                                        <Button asChild variant="outline" size="sm"><Link to={lessonToolPath("board", lesson.id)}><Presentation size={15} />Papan belajar</Link></Button>
+                                      )}
+                                      <Button variant="ghost" size="icon" aria-label={'Ubah ' + lesson.title} onClick={() => editLesson(lesson)}><Edit2 size={16} /></Button>
+                                      <Button variant="ghost" size="icon" className="program-destructive-action" aria-label={'Hapus ' + lesson.title} onClick={() => void deleteLesson(lesson.id)}><Trash2 size={16} /></Button>
+                                    </>}
                                   </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Add Lesson Button */}
-                          <div className="grid gap-3 border-t bg-muted/20 p-3 md:grid-cols-2">
-                            <Button
-                              variant="outline"
-                              className="h-10 w-full justify-start gap-3 border-dashed p-4 text-left"
-                              onClick={() => openCreateLessonModal(module.id, "materi")}
-                            >
-                              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
-                                <Plus className="h-4 w-4" />
-                              </span>
-                              <span className="min-w-0">
-                                <span className="block font-semibold">Tambah Pertemuan / Materi</span>
-
-                              </span>
-                            </Button>
-                            <Button
-                              variant="outline"
-                              className="h-10 w-full justify-start gap-3 border-dashed border-orange-200 p-4 text-left text-orange-700 hover:bg-orange-50 hover:text-orange-800"
-                              onClick={() => openCreateLessonModal(module.id, "kuis")}
-                            >
-                              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-700">
-                                <FileText className="h-4 w-4" />
-                              </span>
-                              <span className="min-w-0">
-                                <span className="block font-semibold">Tambah Kuis / Ujian</span>
-
-                              </span>
-                            </Button>
-                          </div>
-                        </div>
-                      )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                        {canEditLearning && <div className="program-module-footer">
+                          <Button variant="outline" size="sm" onClick={() => openCreateLessonModal(module.id, "materi")}><Plus size={16} />Tambah materi</Button>
+                          <Button variant="outline" size="sm" onClick={() => openCreateLessonModal(module.id, "kuis")}><FileText size={16} />Tambah kuis atau ujian</Button>
+                        </div>}
+                      </>}
                     </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </>
+                  </article>
+                );
+              })}
+            </>
+          )}
+        </section>
       )}
 
       {/* ═══════════════ TAB: BANK SOAL ═══════════════ */}
       {activeTab === "bank_soal" && (
-        <>
-          <div className="flex flex-wrap gap-3 mb-6">
-            <Button onClick={() => { setBankForm({ name: "", description: "" }); setIsBankModalOpen(true); }} className="shadow-sm">
-              <Plus className="h-4 w-4 mr-2" /> Buat Bank Soal
-            </Button>
-          </div>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Daftar Bank Soal</CardTitle>
-            </CardHeader>
-            <CardContent>
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="bank-soal" actions={<>
+            <Button asChild variant="outline"><Link to={curriculumPath}>Materi &amp; ujian</Link></Button>
+            {canEditLearning && <Button onClick={() => openBankForm()}><Plus size={16} />Buat bank soal</Button>}
+          </>} />
               {questionBanks.length === 0 ? (
-                <div className="text-center p-12 text-muted-foreground border rounded-lg border-dashed">
-                  <BookOpen className="h-12 w-12 mx-auto mb-3 opacity-20" />
-                  <p>Belum ada Bank Soal.</p>
-                </div>
+                <EmptyState title="Belum ada bank soal" description="Buat bank soal dan tambahkan butir yang akan digunakan pada kuis atau ujian." />
               ) : (
                 <div className="grid gap-4 md:grid-cols-2">
                   {questionBanks.map(bank => (
-                    <Card key={bank.id} className="overflow-hidden hover:shadow-md transition-shadow">
-                      <CardHeader className="bg-muted/30 pb-4">
-                        <div className="flex justify-between items-start">
-                          <CardTitle className="text-lg">{bank.name}</CardTitle>
-                          <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-red-500 hover:bg-red-50 rounded-full" aria-label={`Hapus bank ${bank.name}`} onClick={()=>void removeBank(bank.id)}><Trash2 className="h-4 w-4" /></Button>
+                    <article key={bank.id} className="program-panel program-bank-card">
+                      <div className="program-bank-identity">
+                        <span className="program-module-icon"><ClipboardList size={19} aria-hidden="true" /></span>
+                        <div className="min-w-0">
+                          <h3>{bank.name}</h3>
+                          {bank.description && <p>{bank.description}</p>}
                         </div>
-                        <p className="text-sm text-muted-foreground line-clamp-2">{bank.description || "Tidak ada deskripsi."}</p>
-                      </CardHeader>
-                      <CardContent className="pt-4 border-t">
-                        <Button variant="outline" className="w-full" onClick={() => manageBankItems(bank.id)}>Kelola Butir Soal <ChevronRight className="ml-2 h-4 w-4" /></Button>
-                      </CardContent>
-                    </Card>
+                      </div>
+                      {canEditLearning && <div className="program-bank-actions">
+                        <Button variant="outline" size="sm" onClick={() => void manageBankItems(bank.id)}>Kelola butir soal <ChevronRight size={16} /></Button>
+                        <Button variant="ghost" size="icon" aria-label={`Ubah bank ${bank.name}`} onClick={() => openBankForm(bank)}><Edit2 size={16} /></Button>
+                        <Button variant="ghost" size="icon" className="program-destructive-action" aria-label={`Hapus bank ${bank.name}`} onClick={() => void removeBank(bank.id)}><Trash2 size={16} /></Button>
+                      </div>}
+                    </article>
                   ))}
                 </div>
               )}
-            </CardContent>
-          </Card>
-        </>
+        </section>
       )}
 
       {/* ═══════════════ MODALS ═══════════════ */}
 
       {/* Modal Kelola Soal Kuis */}
       {isQuestionModalOpen && managingLesson && (
-        <ProgramDialog title={`Soal: ${managingLesson.title}`} busy={isSubmitting} error={errorMessage} wide={true} onClose={()=>{setIsQuestionModalOpen(false);setManagingLesson(null);setErrorMessage(null);}}>
+        <ProgramDialog title={`Soal: ${managingLesson.title}`} busy={isSubmitting} error={errorMessage} wide={true} onClose={() => { setIsQuestionModalOpen(false); setManagingLesson(null); closeQuestionList(); }}>
             <CardContent className="p-6 overflow-y-auto flex-1 bg-muted/10">
-              <div className="flex gap-4 mb-6">
-                <Button className="shadow-sm" onClick={() => { setQuestionTarget("quiz"); setEditingQuestionId(null); setQuestionForm(emptyQuestion); setIsCreateQuestionModalOpen(true); }}>
+              <div className="flex flex-wrap gap-2 mb-4">
+                <Button disabled={loadingQuestions === "quiz" || Boolean(errorMessage && !quizQuestions.length)} onClick={() => { setQuestionTarget("quiz"); setEditingQuestionId(null); setQuestionForm(emptyQuestion); setIsCreateQuestionModalOpen(true); }}>
                   <Plus className="h-4 w-4 mr-2" /> Buat Soal Sendiri
                 </Button>
-                <Button variant="outline" className="border-primary/20 text-primary hover:bg-primary/5" onClick={openSelectFromBank}>
+                <Button variant="outline" disabled={loadingQuestions === "quiz" || Boolean(errorMessage && !quizQuestions.length)} onClick={openSelectFromBank}>
                   <BookOpen className="h-4 w-4 mr-2" /> Ambil dari Bank Soal
                 </Button>
               </div>
 
-              {quizQuestions.length === 0 ? (
+              {loadingQuestions === "quiz" ? <p className="program-loading" role="status">Memuat soal…</p>
+              : errorMessage && !quizQuestions.length ? <Button variant="outline" onClick={() => manageQuestions(managingLesson)}>Muat ulang soal</Button>
+              : quizQuestions.length === 0 ? (
                 <div className="text-center p-12 text-muted-foreground border rounded-lg border-dashed bg-background">
                   <FileText className="h-12 w-12 mx-auto mb-3 opacity-20" />
                   <p>Belum ada soal untuk kuis ini.</p>
@@ -1173,11 +1597,11 @@ export function ProgramBuilderPage() {
                 <div className="space-y-4">
                   {quizQuestions.map((q, i) => (
                     <Card key={q.id}>
-                      <div className="flex gap-4 p-4">
+                      <div className="program-question-row">
                         <div className="h-8 w-8 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0 font-bold">
                           {i + 1}
                         </div>
-                        <div className="flex-1">
+                        <div className="min-w-0 flex-1">
                           <div className="mb-3 flex flex-wrap items-center gap-2">
                             <p className="font-medium text-sm text-foreground">{q.question_text}</p>
                             <Badge variant="outline">{q.question_type === "essay" ? "Esai" : "Pilihan Ganda"}</Badge>
@@ -1196,9 +1620,9 @@ export function ProgramBuilderPage() {
                             ))}
                           </div>}
                         </div>
-                        <div className="flex flex-col gap-2 shrink-0">
-                          <Button aria-label="Edit butir soal" variant="ghost" size="sm" className="h-8 w-8 p-0 text-blue-500 hover:bg-blue-50 rounded-full" onClick={()=>editQuestion(q,"quiz")}><Edit2 className="h-4 w-4" /></Button>
-                          <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-red-500 hover:bg-red-50 rounded-full" onClick={()=>void removeQuestion(q.id,"quiz")}><Trash2 className="h-4 w-4" /></Button>
+                        <div className="program-workspace-actions">
+                          <Button aria-label={`Ubah soal ${i + 1}`} variant="ghost" size="icon" onClick={() => editQuestion(q, "quiz")}><Edit2 size={16} /></Button>
+                          <Button aria-label={`Hapus soal ${i + 1}`} variant="ghost" size="icon" className="program-destructive-action" onClick={() => void removeQuestion(q.id, "quiz")}><Trash2 size={16} /></Button>
                         </div>
                       </div>
                     </Card>
@@ -1211,7 +1635,7 @@ export function ProgramBuilderPage() {
 
       {/* Modal Bank Soal */}
       {isBankModalOpen && (
-        <ProgramDialog title={"Buat bank soal"} busy={isSubmitting} error={errorMessage} wide={false} onClose={()=>{setIsBankModalOpen(false);setErrorMessage(null);}}>
+        <ProgramDialog title={editingBankId ? "Ubah bank soal" : "Buat bank soal"} busy={isSubmitting} error={errorMessage} wide={false} onClose={()=>{setIsBankModalOpen(false);setErrorMessage(null);}}>
             <CardContent className="p-6">
               <form className="space-y-4" onSubmit={event=>void saveStructure(event,'bank')}>
                 <div>
@@ -1352,65 +1776,81 @@ export function ProgramBuilderPage() {
 
       {/* Modal Tahapan */}
       {isLevelModalOpen && (
-        <ProgramDialog title={"Buat tahapan"} busy={isSubmitting} error={errorMessage} wide={false} onClose={()=>{setIsLevelModalOpen(false);setErrorMessage(null);}}>
-            <CardContent className="p-6">
-              <form className="space-y-4" onSubmit={event=>void saveStructure(event,'level')}>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-17">Kode</label>
-                    <Input id="program-field-17" placeholder="Contoh: DASAR" required value={levelForm.code} onChange={e => setLevelForm(c => ({ ...c, code: e.target.value }))} />
-                  </div>
-                  <div>
-                    <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-18">Urutan</label>
-                    <Input id="program-field-18" placeholder="1" type="number" value={levelForm.order_no} onChange={e => setLevelForm(c => ({ ...c, order_no: e.target.value }))} />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-19">Nama Tahapan</label>
-                  <Input id="program-field-19" placeholder="Contoh: Level 1 Dasar" required value={levelForm.name} onChange={e => setLevelForm(c => ({ ...c, name: e.target.value }))} />
-                </div>
-                <div className="pt-4 flex justify-end gap-3">
-                  <Button type="button" variant="outline" onClick={() => setIsLevelModalOpen(false)}>Batal</Button>
-                  <Button disabled={isSubmitting} type="submit">Tambahkan Tahapan</Button>
-                </div>
-              </form>
-            </CardContent>
-          </ProgramDialog>
+        <ProgramDialog title={editingLevelId ? "Ubah tahapan" : "Buat tahapan"} description="Tahapan mengelompokkan mata pelajaran untuk satu bagian alur belajar."
+          initialFocus={levelNameInput} busy={isSubmitting} error={errorMessage} onClose={() => { setIsLevelModalOpen(false); setErrorMessage(null); }}>
+          <form className="program-structure-form" onSubmit={(event) => void saveStructure(event, "level")}>
+            <label>
+              Nama tahapan
+              <Input ref={levelNameInput} placeholder="Contoh: Dasar" required value={levelForm.name}
+                onChange={(event) => setLevelForm((current) => ({ ...current, name: event.target.value }))} />
+            </label>
+            <div className="program-structure-fields">
+              <label>
+                Kode tahapan
+                <Input placeholder="Contoh: DASAR" required value={levelForm.code}
+                  onChange={(event) => setLevelForm((current) => ({ ...current, code: event.target.value }))} />
+              </label>
+              <label>
+                Urutan
+                <Input type="number" min={0} max={2147483647} value={levelForm.order_no}
+                  onChange={(event) => setLevelForm((current) => ({ ...current, order_no: event.target.value }))} />
+              </label>
+            </div>
+            <div className="program-structure-footer">
+              <Button type="button" variant="outline" onClick={() => { setIsLevelModalOpen(false); setErrorMessage(null); }}>Batal</Button>
+              <Button disabled={isSubmitting} type="submit">{isSubmitting ? "Menyimpan…" : "Simpan tahapan"}</Button>
+            </div>
+          </form>
+        </ProgramDialog>
       )}
 
       {/* Modal Mata Pelajaran */}
       {isModuleModalOpen && (
-        <ProgramDialog title={editingModuleId?"Edit mata pelajaran":"Buat mata pelajaran"} busy={isSubmitting} error={errorMessage} wide={false} onClose={()=>{setIsModuleModalOpen(false);setEditingModuleId(null);setErrorMessage(null);}}>
-            <CardContent className="p-6">
-              <form className="space-y-4" onSubmit={event=>void saveStructure(event,'module')}>
-                <div>
-                  <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-20">Tahapan (Opsional)</label>
-                  <select id="program-field-20" className="field-control" value={moduleForm.level_id} onChange={e => setModuleForm(c => ({ ...c, level_id: e.target.value }))}>
-                    <option value="">-- Pilih Tahapan --</option>
-                    {levels.map(l => <option key={l.id} value={l.id}>{l.code} - {l.name}</option>)}
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-21">Kode</label>
-                    <Input id="program-field-21" placeholder="THD-1" required value={moduleForm.code} onChange={e => setModuleForm(c => ({ ...c, code: e.target.value }))} />
-                  </div>
-                  <div>
-                    <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-22">Urutan</label>
-                    <Input id="program-field-22" placeholder="1" type="number" value={moduleForm.order_no} onChange={e => setModuleForm(c => ({ ...c, order_no: e.target.value }))} />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-sm font-semibold mb-1 block" htmlFor="program-field-23">Judul Mata Pelajaran</label>
-                  <Input id="program-field-23" placeholder="Contoh: Pengantar Tauhid" required value={moduleForm.title} onChange={e => setModuleForm(c => ({ ...c, title: e.target.value }))} />
-                </div>
-                <div className="pt-4 flex justify-end gap-3">
-                  <Button type="button" variant="outline" onClick={() => { setIsModuleModalOpen(false); setEditingModuleId(null); setModuleForm(emptyModule); }}>Batal</Button>
-                  <Button disabled={isSubmitting} type="submit">{editingModuleId ? "Simpan Perubahan" : "Tambahkan Mata Pelajaran"}</Button>
-                </div>
-              </form>
-            </CardContent>
-          </ProgramDialog>
+        <ProgramDialog title={editingModuleId ? "Ubah mata pelajaran" : "Buat mata pelajaran"} description={program.name}
+          initialFocus={moduleTitleInput} busy={isSubmitting} error={errorMessage} onClose={closeModuleForm}>
+          <form className="program-structure-form" onSubmit={(event) => void saveModule(event)}>
+            <label>
+              Judul mata pelajaran
+              <Input ref={moduleTitleInput} placeholder="Contoh: Pengantar pembelajaran" required value={moduleForm.title}
+                onChange={(event) => setModuleForm((current) => ({ ...current, title: event.target.value }))} />
+            </label>
+            <div className="program-structure-stage">
+              <label>
+                <span>Tahapan <small className="program-optional">Opsional</small></span>
+                <select className="field-control" value={moduleForm.level_id} onChange={(event) => setModuleForm((current) => ({ ...current, level_id: event.target.value }))}>
+                  <option value="">Tanpa tahapan</option>
+                  {levels.map((level) => <option key={level.id} value={level.id}>{level.name} · {level.code}</option>)}
+                </select>
+              </label>
+              {canManageProgram && <Button type="button" variant="outline" onClick={() => openLevelForm(undefined, true)}><Plus size={16} />Buat tahapan</Button>}
+            </div>
+            <details className="program-disclosure program-module-options" ref={moduleOptionsRef}>
+              <summary>Kode dan urutan <span>{moduleForm.code || "Kode otomatis"}</span></summary>
+              <div className="program-structure-fields">
+                <label>
+                  Kode mata pelajaran
+                  <Input placeholder={moduleForm.title.trim() ? suggestProgramModuleCode(moduleForm.title, modules) : "Dibuat dari judul"}
+                    value={moduleForm.code} onChange={(event) => setModuleForm((current) => ({ ...current, code: event.target.value }))} />
+                  <small>Kosongkan untuk membuat kode otomatis.</small>
+                </label>
+                <label>
+                  Urutan
+                  <Input type="number" min={0} max={2147483647} value={moduleForm.order_no}
+                    onChange={(event) => setModuleForm((current) => ({ ...current, order_no: event.target.value }))} />
+                  <small>Angka lebih kecil tampil lebih awal.</small>
+                </label>
+              </div>
+            </details>
+            {!editingModuleId && <label className="program-structure-continue">
+              <input type="checkbox" checked={addLessonAfterModule} onChange={(event) => setAddLessonAfterModule(event.target.checked)} />
+              Lanjut ke formulir tambah materi setelah menyimpan
+            </label>}
+            <div className="program-structure-footer">
+              <Button type="button" variant="outline" onClick={closeModuleForm}>Batal</Button>
+              <Button disabled={isSubmitting} type="submit">{isSubmitting ? "Menyimpan…" : "Simpan mata pelajaran"}</Button>
+            </div>
+          </form>
+        </ProgramDialog>
       )}
 
       {/* ═══════════════ UNIFIED LESSON MODAL ═══════════════ */}
@@ -1647,21 +2087,29 @@ export function ProgramBuilderPage() {
                       </Badge>
                     </div>
 
-                    {editingLessonId && getLessonSources(editingLessonId).length > 0 && (
+                    {savedSources.length > 0 && (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sumber tersimpan</p>
                         <div className="grid gap-2">
-                          {getLessonSources(editingLessonId).map((doc) => (
-                            <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border bg-background p-3">
+                          {savedSources.map((doc) => (
+                            <div key={doc.id} className="program-source-row">
                               <div className="min-w-0">
-                                <p className="truncate text-sm font-medium">{doc.display_name}</p>
+                                <p className="text-sm font-medium break-words">{doc.display_name}</p>
                                 <p className="text-xs text-muted-foreground">
                                   {getMaterialCategoryLabel(doc.file_category)} · {doc.source_type === "external_link" ? "Link eksternal" : "File private"}
                                 </p>
                               </div>
-                              <Button type="button" variant="ghost" className="h-8 w-8 shrink-0 p-0 text-red-500 hover:bg-red-50" aria-label={`Hapus sumber ${doc.display_name}`} onClick={() => void deleteMaterialSource(doc)}>
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
+                              <div className="program-workspace-actions">
+                                {doc.source_type === "external_link" && doc.external_url && isHttpUrl(doc.external_url) && (
+                                  <Button asChild variant="outline" size="sm"><a href={doc.external_url} target="_blank" rel="noreferrer" aria-label={`Buka ${doc.display_name} di tab baru`}><ExternalLink size={15} />Buka</a></Button>
+                                )}
+                                {doc.source_type === "object_storage" && (
+                                  <Button type="button" variant="outline" size="sm" disabled={openingSource !== null} aria-label={`Buka ${doc.display_name} di tab baru`} onClick={() => void openStoredFile(doc)}>
+                                    <ExternalLink size={15} />{openingSource === doc.id ? "Menyiapkan…" : "Buka"}
+                                  </Button>
+                                )}
+                                <Button type="button" variant="ghost" size="icon" className="program-destructive-action" aria-label={`Hapus sumber ${doc.display_name}`} onClick={() => void deleteMaterialSource(doc)}><Trash2 size={16} /></Button>
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1747,7 +2195,7 @@ export function ProgramBuilderPage() {
                                       {getMaterialCategoryLabel(inferFileCategory(file.type, file.name) as DocumentFile["file_category"])} · {(file.size / 1024 / 1024).toFixed(2)} MB
                                     </p>
                                   </div>
-                                  <Button type="button" variant="ghost" className="h-8 w-8 shrink-0 p-0 text-red-500 hover:bg-red-50" onClick={() => removeSelectedUploadFile(file.name)}>
+                                    <Button type="button" variant="ghost" className="h-8 w-8 shrink-0 p-0 text-red-500 hover:bg-red-50" aria-label={`Lepas berkas ${file.name}`} onClick={() => removeSelectedUploadFile(file.name)}>
                                     <X className="h-4 w-4" />
                                   </Button>
                                 </div>
@@ -1885,18 +2333,20 @@ export function ProgramBuilderPage() {
 
       {/* Modal Kelola Butir Soal (Bank Soal) */}
       {isManageBankItemsModalOpen && managingBankId && (
-        <ProgramDialog title={`Bank soal: ${questionBanks.find(bank=>bank.id===managingBankId)?.name??""}`} busy={isSubmitting} error={errorMessage} wide={true} onClose={()=>{setIsManageBankItemsModalOpen(false);setManagingBankId(null);setErrorMessage(null);}}>
+        <ProgramDialog title={`Bank soal: ${questionBanks.find(bank=>bank.id===managingBankId)?.name??""}`} busy={isSubmitting} error={errorMessage} wide={true} onClose={() => { setIsManageBankItemsModalOpen(false); setManagingBankId(null); closeQuestionList(); }}>
             <CardContent className="p-6 overflow-y-auto flex-1 bg-muted/10">
-              <div className="flex gap-4 mb-6">
-                <Button className="shadow-sm" onClick={() => { setQuestionTarget("bank"); setEditingQuestionId(null); setQuestionForm(emptyQuestion); setIsCreateQuestionModalOpen(true); }}>
+              <div className="program-workspace-actions mb-4">
+                <Button disabled={loadingQuestions === "bank"} onClick={() => { setQuestionTarget("bank"); setEditingQuestionId(null); setQuestionForm(emptyQuestion); setIsCreateQuestionModalOpen(true); }}>
                   <Plus className="h-4 w-4 mr-2" /> Buat Soal Baru
                 </Button>
-                <Button variant="outline" className="shadow-sm" onClick={() => { setIsImportModalOpen(true); setImportText(""); setImportPreview([]); }}>
+                <Button variant="outline" disabled={loadingQuestions === "bank"} onClick={() => { setIsImportModalOpen(true); setImportText(""); setImportPreview([]); }}>
                   <Upload className="h-4 w-4 mr-2" /> Impor Soal (Teks)
                 </Button>
               </div>
 
-              {bankItems.length === 0 ? (
+              {loadingQuestions === "bank" ? <p className="program-loading" role="status">Memuat soal…</p>
+              : errorMessage && !bankItems.length ? <Button variant="outline" onClick={() => manageBankItems(managingBankId)}>Muat ulang soal</Button>
+              : bankItems.length === 0 ? (
                 <div className="text-center p-12 text-muted-foreground border rounded-lg border-dashed bg-background">
                   <FileText className="h-12 w-12 mx-auto mb-3 opacity-20" />
                   <p>Belum ada soal di Bank Soal ini.</p>
@@ -1905,9 +2355,9 @@ export function ProgramBuilderPage() {
                 <div className="space-y-4">
                   {bankItems.map((q, i) => (
                     <Card key={q.id}>
-                      <div className="flex gap-4 p-4">
+                      <div className="program-question-row">
                         <div className="h-8 w-8 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0 font-bold">{i + 1}</div>
-                        <div className="flex-1">
+                        <div className="min-w-0 flex-1">
                           <div className="mb-3 flex flex-wrap items-center gap-2">
                             <p className="font-medium text-sm text-foreground">{q.question_text}</p>
                             <Badge variant="outline">{q.question_type === "essay" ? "Esai" : "Pilihan Ganda"}</Badge>
@@ -1926,8 +2376,9 @@ export function ProgramBuilderPage() {
                             ))}
                           </div>}
                         </div>
-                        <div className="flex flex-col gap-2 shrink-0">
-                          <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-red-500 hover:bg-red-50 rounded-full" onClick={()=>void removeQuestion(q.id,"bank")}><Trash2 className="h-4 w-4" /></Button>
+                        <div className="program-workspace-actions">
+                          <Button aria-label={`Ubah soal ${i + 1}`} variant="ghost" size="icon" onClick={() => editQuestion(q, "bank")}><Edit2 size={16} /></Button>
+                          <Button aria-label={`Hapus soal ${i + 1}`} variant="ghost" size="icon" className="program-destructive-action" onClick={() => void removeQuestion(q.id, "bank")}><Trash2 size={16} /></Button>
                         </div>
                       </div>
                     </Card>
@@ -1940,79 +2391,92 @@ export function ProgramBuilderPage() {
 
       {/* Modal Ambil dari Bank Soal (ke Kuis) */}
       {isBankSelectModalOpen && (
-        <ProgramDialog title={"Ambil soal dari bank"} busy={isSubmitting} error={errorMessage} wide={true} onClose={()=>{setIsBankSelectModalOpen(false);setErrorMessage(null);}}>
+        <ProgramDialog title="Ambil soal dari bank" busy={isSubmitting} error={errorMessage} wide={true} onClose={() => { setIsBankSelectModalOpen(false); closeQuestionList(); }}>
             <CardContent className="p-6 overflow-y-auto flex-1 bg-muted/10">
-              {allBankItems.length === 0 ? (
-                <div className="text-center p-12 text-muted-foreground border rounded-lg border-dashed bg-background">
-                  <BookOpen className="h-12 w-12 mx-auto mb-3 opacity-20" />
-                  <p>Tidak ada soal di Bank Soal manapun untuk program ini.</p>
-                </div>
+              {loadingQuestions === "choices" ? <p className="program-loading" role="status">Memuat pilihan soal…</p>
+              : errorMessage && !allBankItems.length ? <Button variant="outline" onClick={openSelectFromBank}>Coba lagi</Button>
+              : allBankItems.length === 0 ? (
+                <EmptyState title="Belum ada soal di bank" description="Tambahkan butir soal pada bank soal program ini." />
               ) : (
-                <div className="space-y-4">
-                  <div className="flex justify-between items-center bg-white p-4 rounded-lg shadow-sm border mb-2">
+                <div className="space-y-3">
+                  <Input type="search" aria-label="Cari soal dari bank" placeholder="Cari teks soal atau nama bank" value={bankQuery} onChange={(event) => setBankQuery(event.target.value)} />
+                  {visibleBankItems.length === 0 ? <p className="text-sm text-muted-foreground">Soal tidak ditemukan.</p> :
+                  <div className="flex items-center bg-card p-3 rounded-lg border">
                     <label className="flex items-center gap-3 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         className="w-5 h-5 shrink-0 accent-primary"
-                        checked={allBankItems.length > 0 && Object.values(selectedBankItems).filter(Boolean).length === allBankItems.length}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            const newSelected: Record<string, boolean> = {};
-                            allBankItems.forEach(q => newSelected[q.id] = true);
-                            setSelectedBankItems(newSelected);
-                          } else {
-                            setSelectedBankItems({});
-                          }
+                        checked={allVisibleBankItemsSelected}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setSelectedBankItems((current) => {
+                            const next = { ...current };
+                            for (const item of visibleBankItems) next[item.id] = checked;
+                            return next;
+                          });
                         }}
                       />
-                      <span className="font-semibold text-sm">Pilih Semua Soal ({allBankItems.length})</span>
+                      <span className="font-semibold text-sm">Pilih semua hasil ({visibleBankItems.length})</span>
                     </label>
-                  </div>
-                  {allBankItems.map(q => (
-                    <Card key={q.id} className={`cursor-pointer transition-colors ${selectedBankItems[q.id] ? "border-primary bg-primary/5" : ""}`} onClick={() => setSelectedBankItems(prev => ({ ...prev, [q.id]: !prev[q.id] }))}>
-                      <div className="flex gap-4 p-4 items-center">
-                        <input type="checkbox" className="w-5 h-5 shrink-0" checked={!!selectedBankItems[q.id]} aria-label={`Pilih soal ${q.question_text}`} onClick={event=>event.stopPropagation()} onChange={event=>setSelectedBankItems(current=>({...current,[q.id]:event.target.checked}))} />
-                        <div className="flex-1 min-w-0">
-                          <p className="font-medium text-sm text-foreground line-clamp-2">{q.question_text}</p>
-                          <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
-                            <BookOpen className="h-3 w-3" /> {q.question_banks?.name}
-                            <span className="opacity-50">•</span>
-                            <span className="truncate">{q.question_banks?.programs?.name || "Program"}</span>
-                          </p>
-                        </div>
-                      </div>
-                    </Card>
+                  </div>}
+                  {visibleBankItems.map(q => (
+                    <label key={q.id} className="flex gap-3 items-start rounded-lg border bg-card p-3 cursor-pointer">
+                      <input type="checkbox" className="w-5 h-5 shrink-0 accent-primary" checked={Boolean(selectedBankItems[q.id])}
+                        onChange={(event) => setSelectedBankItems((current) => ({ ...current, [q.id]: event.target.checked }))} />
+                      <span className="flex-1 min-w-0">
+                        <span className="block font-medium text-sm break-words">{q.question_text}</span>
+                        <small className="block text-muted-foreground mt-1">{q.question_banks?.name}</small>
+                      </span>
+                    </label>
                   ))}
                 </div>
               )}
             </CardContent>
-            <div className="p-4 border-t flex justify-between items-center bg-background shrink-0">
-              <span className="text-sm font-medium">{Object.values(selectedBankItems).filter(Boolean).length} soal dipilih</span>
+            <div className="p-4 border-t flex flex-wrap gap-3 justify-between items-center bg-background shrink-0">
+              <span className="text-sm font-medium" role="status">{selectedBankCount} soal dipilih</span>
               <div className="flex gap-3">
-                <Button variant="outline" onClick={() => setIsBankSelectModalOpen(false)}>Batal</Button>
-                <Button disabled={isSubmitting || Object.values(selectedBankItems).filter(Boolean).length === 0} onClick={submitImportBank}>Impor ke Kuis</Button>
+                <Button variant="outline" onClick={() => { setIsBankSelectModalOpen(false); closeQuestionList(); }}>Batal</Button>
+                <Button disabled={isSubmitting || loadingQuestions === "choices" || selectedBankCount === 0} onClick={submitImportBank}>Impor soal</Button>
               </div>
             </div>
           </ProgramDialog>
       )}
-      {activeTab === 'pendaftaran' && canManageProgram && <section className="space-y-4"><div className="program-section-heading"><h2>Pendaftaran program</h2><Button asChild variant="outline"><Link to={`${workspaceBase}/pendaftaran?tab=review&program=${program.id}`}>Tinjau pendaftar <ArrowRight size={14}/></Link></Button></div><ProgramAdmissionBuilder programId={program.id} onFlagsChanged={flags=>setProgram(current=>current?{...current,feature_flags:flags}:current)}/></section>}
+      {activeTab === "pendaftaran" && canManageProgram && (
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="pendaftaran" actions={<Button asChild variant="outline"><Link to={admissionReviewPath}>Tinjau pendaftar <ArrowRight size={15} /></Link></Button>} />
+          <ProgramAdmissionBuilder programId={program.id} initialStep={searchParams.get("langkah") === "undangan" ? 2 : undefined}
+            onFlagsChanged={(flags) => setProgram((current) => current ? { ...current, feature_flags: { ...current.feature_flags, ...flags } } : current)} />
+        </section>
+      )}
       {deleteRequest&&<ProgramDialog title="Konfirmasi penghapusan" busy={false} onClose={()=>{deleteRequest.resolve(false);setDeleteRequest(null);}}><p className="text-sm">{deleteRequest.message}</p><div className="wizard-footer"><Button variant="outline" onClick={()=>{deleteRequest.resolve(false);setDeleteRequest(null);}}>Batal</Button><Button className="bg-red-700 hover:bg-red-800" onClick={()=>{deleteRequest.resolve(true);setDeleteRequest(null);}}>Hapus</Button></div></ProgramDialog>}
       {placement&&<ProgramPlacementDialog programId={program.id} batches={batches} classes={classes} halaqahs={halaqahs} enrollmentId={placement.enrollmentId} initialClassId={placement.classId} onClose={()=>setPlacement(null)} onSaved={()=>{setPlacement(null);setMessage('Penempatan peserta tersimpan.');setPlacementRevision(value=>value+1);void loadData(true);}}/>}
       {isSettingsOpen&&<ProgramFormDialog program={program} onClose={()=>setIsSettingsOpen(false)} onSaved={updated=>{setProgram(updated);setIsSettingsOpen(false);setMessage('Pengaturan program tersimpan.');}}/>}
 
       {/* ═══════════════ TAB: INFO PESERTA ═══════════════ */}
       {activeTab === "peserta" && (
-        <ProgramParticipants programId={program.id} reloadToken={placementRevision} onPlace={canManageProgram&&(program.curriculum_model==='angkatan'||classes.length>0)?enrollmentId=>setPlacement({enrollmentId}):undefined}/>
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="peserta" actions={scheduled && <Button asChild variant="outline"><Link to={getProgramSectionPath("angkatan")}>Angkatan &amp; kelas</Link></Button>} />
+          <ProgramParticipants key={program.id} programId={program.id} returnTo={participantReturn} scheduled={scheduled}
+            programActive={program.status === "active"} reloadToken={placementRevision} canManage={canManageProgram}
+            onEnrolled={() => void loadData(true)} onPlace={canManageProgram && scheduled ? (enrollmentId) => setPlacement({ enrollmentId }) : undefined} />
+        </section>
       )}
 
       {/* ═══════════════ TAB: SILABUS ═══════════════ */}
       {activeTab === "silabus" && (
-        <ProgramSyllabusSection key={program.id} program={program} onProgramUpdated={setProgram} />
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="silabus" actions={<Button asChild variant="outline"><Link to={curriculumPath}>Materi &amp; ujian <ArrowRight size={15} /></Link></Button>} />
+          <ProgramSyllabusSection key={program.id} program={program} canManage={canManageProgram} onProgramUpdated={setProgram} />
+        </section>
       )}
 
       {/* ═══════════════ TAB: KELULUSAN ═══════════════ */}
       {activeTab === "kelulusan" && (
-        <ProgramGraduationSection program={program} lessons={lessons} onProgramUpdated={setProgram} />
+        <section className="program-section-stack">
+          <ProgramSectionHeading section="kelulusan" actions={canManageProgram && <Button asChild variant="outline"><Link to={programSectionPath(workspaceBase, program.id, "report", directoryPath, reviewReturn)}>Laporan hasil belajar</Link></Button>} />
+          <ProgramGraduationSection key={program.id} program={program} lessons={lessons} canManage={canManageProgram}
+            returnTo={getProgramSectionPath("kelulusan")} onProgramUpdated={setProgram} />
+        </section>
       )}
 
       {/* Modal Import Soal (Bulk Text) */}

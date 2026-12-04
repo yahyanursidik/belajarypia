@@ -1,4 +1,7 @@
 import type { RoleCode } from "./auth";
+import { fromWibDateTimeLocal as announcementInstant } from "./dateRange.ts";
+export { formatWibDateTime as announcementDate, toWibDateTimeLocal as announcementLocal } from "./dateRange.ts";
+export { announcementInstant };
 export const announcementRoles = {
   all: "Semua peran",
   participant: "Peserta",
@@ -88,29 +91,6 @@ export function announcementState(
   if (a.expires_at && Date.parse(a.expires_at) <= now) return "expired";
   if (a.publish_at && Date.parse(a.publish_at) > now) return "scheduled";
   return "live";
-}
-export function announcementDate(value: string | null | undefined) {
-  if (!value || !Number.isFinite(Date.parse(value))) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
-    timeZone: "Asia/Jakarta",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
-// datetime-local values use Jakarta explicitly, regardless of the browser timezone.
-export function announcementLocal(value: string | null | undefined) {
-  if (!value || !Number.isFinite(Date.parse(value))) return "";
-  return new Date(Date.parse(value) + 7 * 3600000).toISOString().slice(0, 16);
-}
-export function announcementInstant(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
-  const parsed = new Date(value + "+07:00");
-  if (
-    !Number.isFinite(parsed.getTime()) ||
-    announcementLocal(parsed.toISOString()) !== value
-  )
-    return null;
-  return parsed.toISOString();
 }
 export function validateAnnouncement(form: AnnouncementForm, now = Date.now()) {
   if (!form.title.trim() || form.title.trim().length > 160)

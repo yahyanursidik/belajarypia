@@ -10,6 +10,11 @@ export type ReportProgress = {
   score: number | null;
   updated_at?: string;
 };
+export function roundLearningScore(value: number) {
+  const hundredths = value * 100;
+  return Math.round(hundredths + Number.EPSILON * hundredths) / 100;
+}
+
 export function summarizeProgramLearning(
   lessons: ReportLesson[],
   progress: ReportProgress[],

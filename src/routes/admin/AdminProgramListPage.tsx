@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { PageHeader } from "../../components/admin/PageHeader";
 import { ProgramFormDialog } from "../../components/programs/ProgramFormDialog";
 import { Dialog } from "../../components/ui/dialog";
 import { Button } from "../../components/ui/button";
@@ -167,6 +166,8 @@ export function AdminProgramListPage() {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const page = Math.min(validProgramPage(params.get("page")), pages);
   const current = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const hasFilters = Boolean(q || status !== "all" || model !== "all" || unit !== "all" || attention);
+  const clearFilters = () => patch({ q: null, status: null, model: null, unit: null, attention: null });
   const returnTo = location.pathname + location.search;
   const path = (id: string, section: ProgramSection = "detail-program") =>
     programSectionPath(basePath, id, section, returnTo);
@@ -306,10 +307,15 @@ export function AdminProgramListPage() {
   }
   return (
     <div className="page-stack program-directory-workspace">
-      <PageHeader
-        title="Program"
-        actions={
-          <>
+      <header className="program-directory-header">
+        <div className="program-workspace-identity">
+          <span className="program-workspace-icon"><BookOpen aria-hidden="true" /></span>
+          <div>
+            <h1>Program &amp; Kurikulum</h1>
+            <p>Kelola materi, peserta, dan hasil belajar per program.</p>
+          </div>
+        </div>
+        <div className="program-workspace-actions">
             <Button
               variant="outline"
               disabled={refreshing}
@@ -333,14 +339,15 @@ export function AdminProgramListPage() {
               <Plus size={16} />
               Buat program
             </Button>
-          </>
-        }
-      />
+        </div>
+      </header>
       <div className="program-metrics" aria-label="Ringkasan seluruh program">
         {metrics.map(({ title, icon: Icon, tone, value, filter }) => (
           <button
             key={title}
             className={`admin-stat admin-tone-${tone}`}
+            type="button"
+            aria-pressed={!q && model === "all" && unit === "all" && (filter.status ?? "all") === status && Boolean(filter.attention) === attention}
             onClick={() =>
               patch({ ...filter, q: null, model: null, unit: null })
             }
@@ -371,8 +378,9 @@ export function AdminProgramListPage() {
         className="program-directory-toolbar"
         aria-label="Filter program"
       >
-        <label className="program-search">
-          <Search size={17} />
+        <label className="program-search program-directory-search">
+          <span className="sr-only">Cari program</span>
+          <Search size={17} aria-hidden="true" />
           <Input
             aria-label="Cari program"
             placeholder="Cari nama atau kode program…"
@@ -443,22 +451,10 @@ export function AdminProgramListPage() {
             </Button>
           ))}
         </div>
-        {(q ||
-          status !== "all" ||
-          model !== "all" ||
-          unit !== "all" ||
-          attention) && (
+        {hasFilters && (
           <Button
             variant="ghost"
-            onClick={() =>
-              patch({
-                q: null,
-                status: null,
-                model: null,
-                unit: null,
-                attention: null,
-              })
-            }
+            onClick={clearFilters}
           >
             Hapus filter{attention ? " · perlu kurikulum" : ""}
           </Button>
@@ -479,8 +475,11 @@ export function AdminProgramListPage() {
         </div>
       ) : !current.length ? (
         <EmptyState
-          title="Program tidak ditemukan"
-          description="Sesuaikan filter atau buat program baru."
+          title={hasFilters ? "Program tidak ditemukan" : "Belum ada program"}
+          description={hasFilters ? "Ubah kata kunci atau tampilkan semua program." : "Buat program untuk mulai menyusun materi dan menerima peserta."}
+          action={<Button variant={hasFilters ? "outline" : "default"} onClick={hasFilters ? clearFilters : () => setForm(true)}>
+            {hasFilters ? "Hapus filter" : "Buat program"}
+          </Button>}
         />
       ) : view === "grid" ? (
         <div className="program-card-grid">
@@ -511,8 +510,7 @@ export function AdminProgramListPage() {
               )}
               <div className="program-card__counts">
                 <Link to={path(program.id, "peserta")}>
-                  <strong>{countOf(program.active_enrollments)}</strong>{" "}
-                  enrollment aktif
+                  <strong>{countOf(program.active_enrollments)}</strong> peserta aktif
                 </Link>
                 <Link to={path(program.id, "kurikulum")}>
                   <strong>{countOf(program.program_modules)}</strong> mata
@@ -527,8 +525,10 @@ export function AdminProgramListPage() {
                   Susun kurikulum <ArrowRight size={14} />
                 </Link>
               )}
-              {quickLinks(program)}
-              <footer>{actions(program)}</footer>
+              <footer className="program-card-footer">
+                <Link className="program-card-report" to={path(program.id, "report")}>Laporan</Link>
+                {actions(program)}
+              </footer>
             </article>
           ))}
         </div>
