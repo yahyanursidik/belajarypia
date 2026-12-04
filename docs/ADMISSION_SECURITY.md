@@ -1,24 +1,16 @@
-# Pendaftaran Publik yang Aman
+# Pendaftaran Publik
 
-Pendaftaran program memakai Cloudflare Turnstile dan Supabase Edge Function `submit-admission`. Nomor WhatsApp tidak disimpan saat pengguna mengetik. Data disimpan hanya setelah tombol kirim ditekan, Turnstile tervalidasi di server, dan seluruh data formulir lolos validasi database.
+Pendaftaran program diproses oleh Supabase Edge Function `submit-admission`. Setelah formulir dikirim, fungsi database memeriksa periode pendaftaran, isian wajib, dan pendaftaran ganda sebelum menyimpan data.
 
-## Aktivasi
+## Deployment
 
-1. Terapkan migration `supabase/migrations/202608160001_harden_admission_submission.sql` di Supabase SQL Editor.
-2. Pastikan `VITE_TURNSTILE_SITE_KEY` tersedia di environment frontend Vercel dan situs `hub.ihsanuladab.or.id` sudah diizinkan dalam widget Cloudflare Turnstile.
-3. Tambahkan secret server-side di Supabase:
+Terapkan migration database ke proyek Supabase tujuan. Deploy Edge Function dari root repo yang sudah ditautkan ke proyek tersebut, lalu deploy frontend.
 
 ```bash
-supabase secrets set TURNSTILE_SECRET_KEY=nilai-secret-dari-cloudflare
+supabase functions deploy submit-admission
 ```
 
-4. Deploy function tanpa JWT gateway karena pendaftaran publik memang belum login. Keamanannya ditangani oleh verifikasi Turnstile server-side.
-
-```bash
-supabase functions deploy submit-admission --no-verify-jwt
-```
-
-Jangan menaruh `TURNSTILE_SECRET_KEY` pada Vercel atau variabel `VITE_*`.
+Frontend memakai kunci anon Supabase proyek untuk pengunjung. Untuk pengguna yang sudah login, Edge Function memverifikasi sesi sebelum mengaitkan pendaftaran dengan akun.
 
 ## Perubahan Perilaku
 

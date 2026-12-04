@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -29,10 +29,6 @@ import {
 } from "../../lib/admission";
 import { supabase } from "../../lib/supabase";
 import { useAuthSession } from "../../app/providers/authSessionContext";
-import {
-  TurnstileWidget,
-  type TurnstileWidgetHandle,
-} from "../../components/auth/TurnstileWidget";
 
 const allowedAdmissionExtensions = [
   "pdf",
@@ -46,7 +42,6 @@ const allowedAdmissionExtensions = [
 ];
 const allowedAdmissionAccept = ".pdf,.docx,.xlsx,.pptx,.jpg,.jpeg,.png,.webp";
 const maxAdmissionFileSize = 10 * 1024 * 1024;
-const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() ?? "";
 
 function getFileValidationError(file: File) {
   if (file.type.startsWith("audio/") || file.type.startsWith("video/"))
@@ -137,7 +132,6 @@ export function AdmissionPortalPage() {
   const { programId } = useParams();
   const navigate = useNavigate();
   const { session } = useAuthSession();
-  const turnstileRef = useRef<TurnstileWidgetHandle | null>(null);
 
   const [program, setProgram] = useState<any>(null);
   const [formConfig, setFormConfig] = useState<any>(null);
@@ -151,7 +145,6 @@ export function AdmissionPortalPage() {
   >(null);
   const [isOpeningGroup, setIsOpeningGroup] = useState(false);
   const [groupLinkError, setGroupLinkError] = useState<string | null>(null);
-  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
 
   // Verification states
   const [alreadyEnrolled, setAlreadyEnrolled] = useState(false);
@@ -387,20 +380,6 @@ export function AdmissionPortalPage() {
       return;
     }
 
-    if (!turnstileSiteKey) {
-      setErrorMsg(
-        "Verifikasi keamanan belum dikonfigurasi. Hubungi administrator.",
-      );
-      return;
-    }
-
-    if (!captchaToken) {
-      setErrorMsg(
-        "Selesaikan verifikasi keamanan sebelum mengirimkan formulir.",
-      );
-      return;
-    }
-
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -451,11 +430,9 @@ export function AdmissionPortalPage() {
         };
       });
 
-      // The Edge Function verifies Turnstile first, then calls the transactional database RPC.
       const { data: submission, error: submissionError } =
         await supabase.functions.invoke("submit-admission", {
           body: {
-            captcha_token: captchaToken,
             p_program_id: programId,
             p_full_name: standardData.full_name.trim(),
             p_email: standardData.email.trim(),
@@ -480,8 +457,6 @@ export function AdmissionPortalPage() {
       setErrorMsg(await getAdmissionErrorMessage(err));
     } finally {
       setIsSubmitting(false);
-      setCaptchaToken(null);
-      turnstileRef.current?.reset();
     }
   };
 
@@ -1180,26 +1155,9 @@ export function AdmissionPortalPage() {
                 )}
 
                 <div className="pt-6 border-t">
-                  {turnstileSiteKey ? (
-                    <div className="mb-5">
-                      <TurnstileWidget
-                        ref={turnstileRef}
-                        action="program_admission"
-                        siteKey={turnstileSiteKey}
-                        onTokenChange={setCaptchaToken}
-                      />
-                    </div>
-                  ) : (
-                    <div className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-                      Verifikasi keamanan belum aktif. Pendaftaran sementara
-                      tidak dapat dikirim.
-                    </div>
-                  )}
                   <Button
                     type="submit"
-                    disabled={
-                      isSubmitting || !turnstileSiteKey || !captchaToken
-                    }
+                    disabled={isSubmitting}
                     className="w-full h-12 text-base font-bold shadow-lg bg-primary hover:bg-primary/90 text-white font-bold transition-colors"
                   >
                     {isSubmitting ? (

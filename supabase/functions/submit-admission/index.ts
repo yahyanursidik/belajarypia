@@ -1,7 +1,13 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.118.0";
 
+type AdmissionAnswer = {
+  field_key?: string;
+  form_field_key?: string;
+  value_text?: string | null;
+  value_json?: unknown;
+};
+
 type AdmissionSubmission = {
-  captcha_token?: string;
   p_program_id?: string;
   p_full_name?: string;
   p_email?: string;
@@ -9,7 +15,7 @@ type AdmissionSubmission = {
   p_city?: string | null;
   p_gender?: string | null;
   p_birth_date?: string | null;
-  p_answers?: unknown[];
+  p_answers?: AdmissionAnswer[];
 };
 
 const corsHeaders = {
@@ -29,20 +35,13 @@ Deno.serve(async (request) => {
 
   try {
     const body = (await request.json()) as AdmissionSubmission;
-    if (!body.captcha_token) {
-      return json({ error: "Selesaikan verifikasi keamanan sebelum mengirimkan formulir." }, 400);
-    }
-
     if (!body.p_program_id || !body.p_full_name || !body.p_email || !body.p_phone) {
       return json({ error: "Data pendaftaran wajib belum lengkap." }, 400);
     }
 
-    const turnstileResult = await verifyTurnstile(
-      body.captcha_token,
-      request.headers.get("CF-Connecting-IP"),
-    );
-    if (!turnstileResult.success || turnstileResult.action !== "program_admission") {
-      return json({ error: "Verifikasi keamanan gagal atau kedaluwarsa. Silakan ulangi verifikasi." }, 400);
+    const answers = body.p_answers ?? [];
+    if (!Array.isArray(answers)) {
+      return json({ error: "Jawaban formulir tidak valid." }, 400);
     }
 
     const supabaseUrl = requiredEnv("SUPABASE_URL");
@@ -69,7 +68,11 @@ Deno.serve(async (request) => {
         p_city: body.p_city ?? null,
         p_gender: body.p_gender ?? null,
         p_birth_date: body.p_birth_date ?? null,
-        p_answers: body.p_answers ?? [],
+        p_answers: answers.map((answer) => ({
+          field_key: answer?.field_key ?? answer?.form_field_key,
+          value_text: answer?.value_text,
+          value_json: answer?.value_json,
+        })),
         p_submitter_id: user?.id ?? null,
         p_submitter_email: user?.email ?? null,
       },
@@ -87,26 +90,6 @@ Deno.serve(async (request) => {
     );
   }
 });
-
-async function verifyTurnstile(token: string, remoteip: string | null) {
-  const formData = new FormData();
-  formData.append("secret", requiredEnv("TURNSTILE_SECRET_KEY"));
-  formData.append("response", token);
-  if (remoteip) {
-    formData.append("remoteip", remoteip);
-  }
-
-  const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-    method: "POST",
-    body: formData,
-  });
-
-  if (!response.ok) {
-    throw new Error("Layanan verifikasi keamanan tidak dapat dihubungi.");
-  }
-
-  return (await response.json()) as { success: boolean; action?: string };
-}
 
 function requiredEnv(key: string) {
   const value = Deno.env.get(key);
