@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import Papa from "papaparse";
 import {
+  admissionCsvRows,
+  admissionDateRange,
   applicationStatus,
   filterApplications,
   summarizeApplications,
@@ -56,6 +59,7 @@ test("per-program decisions override aggregate applicant state and counts distin
     1,
   );
   assert.equal(filterApplications(rows, "p2", "pending", "").length, 0);
+  assert.equal(filterApplications(rows, "p1", "pending", "+62 812").length, 1);
   assert.equal(filterApplications(rows, "all", "all", "%_(),").length, 0);
 });
 test("latest form is deterministic and inactive/direct modes are not counted as open forms", () => {
@@ -75,6 +79,29 @@ test("latest form is deterministic and inactive/direct modes are not counted as 
     ),
     "direct",
   );
+});
+test("the queue date range uses each choice's arrival date in WIB", () => {
+  const applicationBeforeMidnight = {
+    ...application("c1", "a1", "p1", "submitted"),
+    created_at: "2026-12-03T16:59:59Z",
+  };
+  const applicationAfterMidnight = {
+    ...applicationBeforeMidnight,
+    id: "c2",
+    created_at: "2026-12-03T17:00:00Z",
+    applicants: { ...applicationBeforeMidnight.applicants, submitted_at: "2026-12-02T00:00:00Z" },
+  };
+  const rows = [applicationBeforeMidnight, applicationAfterMidnight];
+  const matching = filterApplications(rows, "p1", "all", "", admissionDateRange("2026-12-04", "2026-12-04"));
+  assert.deepEqual(matching.map((row) => row.id), ["c2"]);
+  const csv = Papa.unparse(admissionCsvRows(matching), { escapeFormulae: true });
+  const [header, entry] = Papa.parse(csv).data;
+  assert.equal(header.at(-1), "Masuk ke program (WIB)");
+  assert.equal(entry.at(-1), "4 Des 2026, 00.00");
+  const invalidRange = admissionDateRange("2026-12-05", "2026-12-04");
+  assert.match(invalidRange.error, /setelah tanggal awal/);
+  assert.deepEqual(filterApplications(rows, "p1", "all", "", invalidRange), []);
+  assert.match(admissionDateRange("2026-02-30", "").error, /tidak valid/);
 });
 test("form validation rejects reversed windows, duplicate options, missing groups and unsafe links", () => {
   const draft = draftFromForm(null, program, []);

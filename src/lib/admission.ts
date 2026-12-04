@@ -85,8 +85,8 @@ export type ApplicantProgramChoice = {
 export const applicantStatusLabels: Record<ApplicantStatus, string> = {
   draft: "Draf",
   submitted: "Masuk",
-  under_review: "Direview",
-  revision_requested: "Perlu Revisi",
+  under_review: "Sedang ditinjau",
+  revision_requested: "Perlu revisi",
   accepted: "Diterima",
   rejected: "Ditolak",
 };

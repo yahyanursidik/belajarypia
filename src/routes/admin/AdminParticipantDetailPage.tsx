@@ -150,9 +150,11 @@ export function AdminParticipantDetailPage() {
   const [guardianRels, setGuardianRels] = useState<GuardianRelation[]>([]);
   const [enrollments, setEnrollments] = useState<EnrollmentRow[]>([]);
   const programReturn = programRosterReturnPath(basePath, requestedReturn, enrollments.map((item) => item.program_id));
-  const directoryPath = programReturn ?? (
+  const admissionReturn = requestedReturn.split("?")[0] === `${basePath}/pendaftaran` ? requestedReturn : undefined;
+  const directoryPath = admissionReturn ?? programReturn ?? (
     requestedReturn === `${basePath}/peserta` || requestedReturn.startsWith(`${basePath}/peserta?`) ? requestedReturn : `${basePath}/peserta`
   );
+  const directoryLabel = admissionReturn ? "Pendaftaran" : programReturn ? "Program" : "Peserta";
   const [lastLoginAt, setLastLoginAt] = useState<string | null>(null);
   const [loginActivityAvailable,setLoginActivityAvailable] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -422,7 +424,7 @@ export function AdminParticipantDetailPage() {
         </Alert>
         <Button variant="outline" onClick={() => navigate(directoryPath)} className="h-10 whitespace-nowrap !text-foreground">
           <ArrowLeft className="h-4 w-4" />
-          Kembali ke Direktori Peserta
+          Kembali ke {directoryLabel}
         </Button>
       </div>
     );
@@ -430,7 +432,7 @@ export function AdminParticipantDetailPage() {
 
   return (
     <div className="page-stack max-w-7xl pb-12">
-      <nav className="admin-breadcrumb" aria-label="Jejak navigasi"><button onClick={()=>navigate(directoryPath)}>{programReturn ? "Program" : "Peserta"}</button><span>/</span><span>{participant.global_participant_number}</span></nav>
+      <nav className="admin-breadcrumb" aria-label="Jejak navigasi"><button onClick={()=>navigate(directoryPath)}>{directoryLabel}</button><span>/</span><span>{participant.global_participant_number}</span></nav>
       <PageHeader title={participant.display_name} eyebrow={`${participant.global_participant_number} · ${getParticipantTypeLabel(participant.participant_type)} · ${statusInfo.label}`} actions={<><Button variant="outline" onClick={()=>navigate(directoryPath)}><ArrowLeft size={16}/>Kembali</Button><Button variant="outline" disabled={isRefreshing} onClick={()=>void fetchData(true)}><RefreshCw className={isRefreshing?"h-4 w-4 animate-spin":"h-4 w-4"}/>Muat ulang</Button><Button onClick={()=>setActiveTab("academic")}><FileText size={16}/>Akademik & transkrip</Button></>} />
 
       {feedback && (

@@ -26,11 +26,11 @@ export function getNavigationForRole(role: RoleCode | null): AppNavItem[] {
       return [
         { href: "/system", label: "Pusat Kendali", description: "Ringkasan kondisi LMS", group: "Ikhtisar", icon: menuIcon.dashboard, keywords: ["dashboard", "ringkasan"], mobilePriority: 1 },
         {
-          href: "/system/pendaftaran", label: "Admisi & Pendaftaran", description: "Pendaftar, verifikasi, form, dan undangan", group: "Akademik", icon: menuIcon.admission, keywords: ["calon peserta", "form", "undangan", "whatsapp"], mobilePriority: 2,
+          href: "/system/pendaftaran", label: "Admisi & Pendaftaran", description: "Antrean pendaftar, formulir, dan undangan", group: "Akademik", icon: menuIcon.admission, keywords: ["calon peserta", "form", "undangan", "whatsapp", "telegram", "verifikasi"], mobilePriority: 2,
           children: [
-            { href: "/system/pendaftaran?tab=overview", label: "Ringkasan Admisi", description: "Kinerja dan alur pendaftaran" },
-            { href: "/system/pendaftaran?tab=review", label: "Verifikasi Pendaftar", description: "Review berkas dan keputusan" },
-            { href: "/system/pendaftaran?tab=settings", label: "Form & Undangan", description: "Periode, form, dan grup WA" },
+            { href: "/system/pendaftaran?tab=overview", label: "Ringkasan", description: "Jumlah pendaftaran dan tindak lanjut" },
+            { href: "/system/pendaftaran?tab=review", label: "Antrean pendaftar", description: "Review berkas dan keputusan" },
+            { href: "/system/pendaftaran?tab=settings", label: "Formulir & undangan", description: "Periode, WhatsApp, dan Telegram" },
           ],
         },
         { href: "/system/peserta", label: "Peserta", group: "Akademik", icon: menuIcon.user, keywords: ["direktori", "akun", "transkrip", "impor"], mobilePriority: 3 },

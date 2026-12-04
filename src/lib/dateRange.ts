@@ -1,3 +1,15 @@
+const wibDateFormatter = new Intl.DateTimeFormat("en", {
+  timeZone: "Asia/Jakarta",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const wibDateTimeFormatter = new Intl.DateTimeFormat("id-ID", {
+  timeZone: "Asia/Jakarta",
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 export function validDateKey(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
@@ -11,12 +23,7 @@ export function wibDateKey(value: string) {
     return validDateKey(value) ? value : "";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("en", {
-    timeZone: "Asia/Jakarta",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
+  const parts = wibDateFormatter.formatToParts(date);
   const pick = (key: string) => parts.find((p) => p.type === key)?.value ?? "";
   return `${pick("year")}-${pick("month")}-${pick("day")}`;
 }
@@ -28,11 +35,7 @@ export function inWibDateRange(value: string, from: string, to: string) {
 
 export function formatWibDateTime(value: string | null | undefined) {
   if (!value || !Number.isFinite(Date.parse(value))) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
-    timeZone: "Asia/Jakarta",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
+  return wibDateTimeFormatter.format(new Date(value));
 }
 
 export function toWibDateTimeLocal(value: string | null | undefined) {

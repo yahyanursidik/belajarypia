@@ -1,336 +1,311 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowRight, BookOpen, Download, Mail, MessageCircle, RefreshCw, UserCheck } from "lucide-react";
 import {
-  ArrowRight,
-  Download,
-  FileText,
-  Mail,
-  MapPin,
-  Phone,
-  UserCheck,
-} from "lucide-react";
-import { Dialog } from "../ui/dialog";
-import { Button } from "../ui/button";
-import {
-  defaultRegistrationFields,
   applicantStatusLabels,
-  formatRegistrationDateTime,
+  defaultRegistrationFields,
   type ApplicantAnswer,
+  type ApplicantStatus,
+  type RegistrationFormField,
 } from "../../lib/admission";
 import {
+  admissionMutationError,
   admissionStatusTone,
   applicationStatus,
-  admissionMutationError,
   confirmedAdmissionResult,
   type ApplicationRow,
 } from "../../lib/admissionWorkspace";
+import { normalizeWhatsAppNumber } from "../../lib/contact";
+import { formatWibDateTime, validDateKey } from "../../lib/dateRange";
+import { programSectionPath } from "../../lib/programWorkspace";
 import { supabase } from "../../lib/supabase";
+import { Button } from "../ui/button";
+import { Dialog } from "../ui/dialog";
 import { AdmissionDecisionDialog } from "./AdmissionDecisionDialog";
-type Answer = ApplicantAnswer & { label: string };
-export function AdmissionReviewDialog({
-  row,
-  basePath,
-  onClose,
-  onSaved,
-}: {
+
+const detailSections = [
+  { key: "profile", label: "Data pendaftar" },
+  { key: "answers", label: "Jawaban" },
+  { key: "notes", label: "Catatan" },
+] as const;
+type Answer = ApplicantAnswer & { label: string; attachment: boolean };
+type FieldDefinition = Pick<RegistrationFormField, "field_key" | "label"> & {
+  registration_forms: { program_id: string | null };
+};
+type ReviewResult = ReturnType<typeof confirmedAdmissionResult>;
+type ReviewPatch = Pick<ApplicationRow, "review_status" | "review_updated_at" | "participant_id" | "enrollment_id" | "notes">;
+const birthDateFormat = new Intl.DateTimeFormat("id-ID", { dateStyle: "long", timeZone: "Asia/Jakarta" });
+
+export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onRefresh, onClose, onNext, onSaved }: {
   row: ApplicationRow;
   basePath: string;
+  returnTo: string;
+  refreshing: boolean;
+  onRefresh: () => void;
   onClose: () => void;
-  onSaved: (message: string) => void;
+  onNext?: () => void;
+  onSaved: (patch: ReviewPatch, message: string) => void;
 }) {
+  const [section, setSection] = useState<(typeof detailSections)[number]["key"]>("profile");
   const [answers, setAnswers] = useState<Answer[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [answerError, setAnswerError] = useState("");
+  const [labelError, setLabelError] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [attachmentError, setAttachmentError] = useState("");
   const [reload, setReload] = useState(0);
   const [decision, setDecision] = useState(false);
-  const [notes, setNotes] = useState(row.notes ?? "");
+  const [notesDraft, setNotesDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [downloadId, setDownloadId] = useState("");
+  const [accountMissing, setAccountMissing] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const status = applicationStatus(row);
-  const [saved, setSaved] = useState<ReturnType<
-    typeof confirmedAdmissionResult
-  > | null>(null);
-  const currentStatus = saved?.status === "accepted" ? "accepted" : status;
-  const participantId = saved?.participant_id || row.participant_id;
+  const notes = notesDraft ?? row.notes ?? "";
+  const dirtyNotes = notes.trim() !== (row.notes ?? "").trim();
+  const notesRequired = status === "revision_requested" || status === "rejected";
+  const applicant = row.applicants;
+  const phone = normalizeWhatsAppNumber(applicant.phone);
+  const birthDate = applicant.birth_date && validDateKey(applicant.birth_date)
+    ? birthDateFormat.format(new Date(applicant.birth_date))
+    : "Belum diisi";
+  const participantParams = new URLSearchParams({ tab: "academic", returnTo });
+
   useEffect(() => {
     const controller = new AbortController();
-    setError("");
+    setAnswerError("");
+    setLabelError(false);
     setLoading(true);
-    setAnswers([]);
     void (async () => {
       try {
-        const [answerResult, fieldsResult] = await Promise.all([
-          supabase
-            .from("applicant_answers")
+        const [answerResult, fieldResult] = await Promise.all([
+          supabase.from("applicant_answers")
             .select("id,applicant_id,form_field_key,value_text,value_json")
             .eq("applicant_id", row.applicant_id)
-            .order("created_at")
+            .order("created_at").order("id")
             .abortSignal(controller.signal),
-          supabase
-            .from("registration_form_fields")
+          supabase.from("registration_form_fields")
             .select("field_key,label,registration_forms!inner(program_id)")
-            .eq("registration_forms.program_id", row.program_id)
-            .abortSignal(controller.signal),
+            .or(`program_id.eq.${row.program_id},program_id.is.null`, { referencedTable: "registration_forms" })
+            .abortSignal(controller.signal)
+            .overrideTypes<FieldDefinition[], { merge: false }>(),
         ]);
         if (controller.signal.aborted) return;
-        if (answerResult.error || fieldsResult.error)
-          throw new Error("Jawaban belum dapat dimuat.");
-        const labels = new Map(
-          (fieldsResult.data ?? []).map((field) => [
-            field.field_key,
-            field.label,
-          ]),
-        );
-        setAnswers(
-          (answerResult.data ?? []).map((answer) => ({
+        if (answerResult.error) throw answerResult.error;
+        const definitions = fieldResult.data ?? [];
+        const shared = new Map(definitions.filter((field) => field.registration_forms.program_id === null)
+          .map((field) => [field.field_key, field]));
+        const specific = new Map(definitions.filter((field) => field.registration_forms.program_id === row.program_id)
+          .map((field) => [field.field_key, field]));
+        setAnswers((answerResult.data ?? []).map((answer) => {
+          const key = answer.form_field_key;
+          const definition = specific.get(key) ?? shared.get(key) ?? defaultRegistrationFields.find((field) => field.field_key === key);
+          return {
             ...answer,
-            label:
-              labels.get(answer.form_field_key) ??
-              defaultRegistrationFields.find(
-                (field) => field.field_key === answer.form_field_key,
-              )?.label ??
-              (/^q_[a-f0-9]{32}$/.test(answer.form_field_key)
-                ? "Pertanyaan arsip"
-                : answer.form_field_key.replace(/[_-]/g, " ")),
-          })),
-        );
+            label: definition?.label ?? (/^q_[a-f0-9]{32}$/.test(key) ? "Pertanyaan arsip" : key.replace(/[_-]/g, " ")),
+            attachment: !!answer.value_text?.startsWith("applicants/"),
+          };
+        }));
+        setLabelError(!!fieldResult.error);
       } catch {
-        if (!controller.signal.aborted)
-          setError("Jawaban pendaftaran belum dapat dimuat. Coba lagi.");
+        if (!controller.signal.aborted) setAnswerError("Jawaban pendaftaran belum dapat dimuat.");
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     })();
     return () => controller.abort();
   }, [row.applicant_id, row.program_id, reload]);
+
+  function saved(result: ReviewResult, message: string, savedNotes: string) {
+    setNotesDraft(null);
+    setFeedback(message);
+    setActionError("");
+    if (result.account_linked === false) setAccountMissing(true);
+    onSaved({
+      review_status: result.status as ApplicantStatus,
+      review_updated_at: result.review_updated_at ?? row.review_updated_at,
+      notes: savedNotes.trim() || null,
+      participant_id: result.participant_id ?? row.participant_id,
+      enrollment_id: result.enrollment_id ?? row.enrollment_id,
+    }, message);
+  }
+
   async function saveNotes() {
     setBusy(true);
-    setError("");
+    setActionError("");
+    setFeedback("");
     try {
       const { data, error } = await supabase.rpc("admin_review_application", {
         p_choice_id: row.id,
         p_status: status,
         p_notes: notes,
-        p_expected_status: status,
+        p_expected_status: row.review_status ?? null,
         p_expected_updated_at: row.review_updated_at ?? null,
       });
       if (error) throw error;
-      if (confirmedAdmissionResult(data).choice_id !== row.id)
-        throw new Error("Server mengembalikan pendaftaran yang berbeda.");
-      onSaved("Catatan internal tersimpan.");
-    } catch (error) {
-      setError(admissionMutationError(error));
+      const result = confirmedAdmissionResult(data);
+      if (result.choice_id !== row.id || result.status !== status)
+        throw new Error("Server belum mengonfirmasi catatan pendaftaran ini.");
+      saved(result, "Catatan internal tersimpan.", notes);
+    } catch (problem) {
+      setActionError(admissionMutationError(problem));
     } finally {
       setBusy(false);
     }
   }
+
   async function download(answer: Answer) {
     if (!answer.value_text || downloadId) return;
     setDownloadId(answer.id);
-    setError("");
+    setAttachmentError("");
     try {
-      const { data, error } = await supabase.storage
-        .from("admission_documents")
+      const { data, error } = await supabase.storage.from("admission_documents")
         .createSignedUrl(answer.value_text, 60, { download: true });
-      if (error || !data?.signedUrl)
-        throw new Error("Lampiran belum dapat diunduh.");
+      if (error || !data?.signedUrl) throw new Error("Lampiran belum dapat diunduh.");
       const anchor = document.createElement("a");
       anchor.href = data.signedUrl;
       anchor.target = "_blank";
       anchor.rel = "noopener noreferrer";
       anchor.click();
     } catch {
-      setError("Lampiran belum dapat diunduh. Coba lagi.");
+      setAttachmentError(answer.id);
     } finally {
       setDownloadId("");
     }
   }
+
   return (
-    <Dialog
-      title="Detail pendaftaran"
-      onClose={onClose}
-      busy={busy}
-      className="admission-detail-dialog"
-    >
+    <Dialog title="Detail pendaftaran" onClose={onClose} busy={busy} className="admission-detail-dialog">
       <div className="admission-applicant-heading">
-        <span className="admission-avatar">
-          {row.applicants.full_name.trim().slice(0, 1).toUpperCase()}
-        </span>
+        <span className="admission-avatar" aria-hidden="true">{applicant.full_name.trim().slice(0, 1).toUpperCase()}</span>
         <div>
-          <h3>{row.applicants.full_name}</h3>
-          <span
-            className={`admission-badge admission-tone-${admissionStatusTone[currentStatus]}`}
-          >
-            {applicantStatusLabels[currentStatus]}
-          </span>
+          <h3>{applicant.full_name}</h3>
+          <p>{row.programs?.name ?? "Program tidak tersedia"}</p>
+          <span className={`admission-badge admission-tone-${admissionStatusTone[status]}`}>{applicantStatusLabels[status]}</span>
         </div>
       </div>
-      <div className="admission-detail-meta">
-        <p>
-          <Mail size={15} />
-          {row.applicants.email}
-        </p>
-        <p>
-          <Phone size={15} />
-          {row.applicants.phone || "WhatsApp belum diisi"}
-        </p>
-        <p>
-          <MapPin size={15} />
-          {row.applicants.city || "Kota belum diisi"}
-        </p>
-      </div>
-      <section className="admission-context">
-        <div>
-          <span className="admission-eyebrow">Program yang ditinjau</span>
-          <h4>{row.programs?.name ?? "Program tidak tersedia"}</h4>
-          <p>
-            {row.programs?.code} ·{" "}
-            {formatRegistrationDateTime(
-              row.applicants.submitted_at || row.created_at,
-            )}
-          </p>
-          {row.preferred_schedule && (
-            <p>Jadwal pilihan: {row.preferred_schedule}</p>
-          )}
-        </div>
-        <Button size="sm" variant="outline" asChild>
-          <Link to={`${basePath}/program/${row.program_id}/peserta`}>
-            Buka program
-            <ArrowRight size={14} />
-          </Link>
-        </Button>
-      </section>
-      {currentStatus === "accepted" && (
+      {feedback && <p className="admission-notice" role="status">{feedback}</p>}
+      {status === "accepted" && (
         <div className="admission-accepted">
-          <UserCheck size={20} />
+          <UserCheck size={20} aria-hidden="true" />
           <div>
             <strong>Pendaftaran diterima</strong>
-            <p>Kelola penempatan dan progres melalui profil peserta.</p>
-            {saved?.account_linked === false && (
-              <p>Profil peserta belum terhubung ke akun login.</p>
-            )}
+            <p>{accountMissing ? "Profil peserta belum terhubung ke akun login." : "Buka profil untuk melihat kelas dan progres belajar."}</p>
             <Button size="sm" variant="outline" asChild>
-              <Link
-                to={
-                  participantId
-                    ? `${basePath}/peserta/${participantId}?tab=academic`
-                    : `${basePath}/peserta?q=${encodeURIComponent(row.applicants.email)}`
-                }
-              >
-                Buka peserta
-                <ArrowRight size={14} />
+              <Link to={row.participant_id ? `${basePath}/peserta/${row.participant_id}?${participantParams}`
+                : `${basePath}/peserta?q=${encodeURIComponent(applicant.email)}`}>
+                {row.participant_id ? "Buka profil peserta" : "Cari peserta"}<ArrowRight size={14} />
               </Link>
             </Button>
           </div>
         </div>
       )}
-      {error && (
-        <div className="program-error" role="alert">
-          {error}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setReload((value) => value + 1)}
-          >
-            Muat ulang jawaban
-          </Button>
+      <nav className="admission-detail-nav" aria-label="Bagian detail pendaftaran">
+        {detailSections.map(({ key, label }) => (
+          <button key={key} type="button" aria-pressed={section === key} aria-controls="admission-detail-section"
+            onClick={() => setSection(key)}>{label}</button>
+        ))}
+      </nav>
+      <div id="admission-detail-section">
+        {section === "profile" && (
+          <section className="admission-detail-panel" aria-label="Identitas dan program">
+            <dl className="admission-profile-facts">
+              <div><dt>Email</dt><dd>{applicant.email}</dd></div>
+              <div><dt>WhatsApp</dt><dd>{applicant.phone || "Belum diisi"}</dd></div>
+              <div><dt>Domisili</dt><dd>{applicant.city || "Belum diisi"}</dd></div>
+              <div><dt>Jenis kelamin</dt><dd>{applicant.gender === "male" ? "Laki-laki" : applicant.gender === "female" ? "Perempuan" : applicant.gender || "Belum diisi"}</dd></div>
+              <div><dt>Tanggal lahir</dt><dd>{birthDate}</dd></div>
+              <div><dt>Masuk ke program (WIB)</dt><dd>{formatWibDateTime(row.created_at)}</dd></div>
+              {row.review_updated_at && <div><dt>Terakhir diperbarui (WIB)</dt><dd>{formatWibDateTime(row.review_updated_at)}</dd></div>}
+              {row.preferred_schedule && <div><dt>Jadwal pilihan</dt><dd>{row.preferred_schedule}</dd></div>}
+            </dl>
+            {status === "revision_requested" && (
+              <p className="program-notice">Hubungi pendaftar untuk menjelaskan isian yang perlu diperbaiki. Lanjutkan tinjauan setelah pendaftar memberi tanggapan.</p>
+            )}
+            <div className="admission-detail-actions">
+              {phone && <Button size="sm" variant="outline" asChild>
+                <a href={`https://wa.me/${phone}`} target="_blank" rel="noopener noreferrer"><MessageCircle size={15} />Hubungi via WhatsApp</a>
+              </Button>}
+              {applicant.email && <Button size="sm" variant="outline" asChild>
+                <a href={`mailto:${encodeURIComponent(applicant.email)}`}><Mail size={15} />Kirim email</a>
+              </Button>}
+              {row.programs && <Button size="sm" variant="outline" asChild>
+                <Link to={programSectionPath(basePath, row.program_id, "detail-program")}><BookOpen size={15} />Detail program</Link>
+              </Button>}
+            </div>
+          </section>
+        )}
+        {section === "answers" && (
+          <section aria-label="Jawaban formulir" className="admission-detail-panel">
+            {loading && <p role="status" className="text-sm text-muted-foreground">Memuat jawaban…</p>}
+            {(answerError || labelError) && (
+              <div className="admission-workspace-alert" role="alert">
+                <p>{answerError || "Sebagian judul pertanyaan belum dapat dimuat."}</p>
+                <Button size="sm" variant="outline" onClick={() => setReload((value) => value + 1)}>Coba lagi</Button>
+              </div>
+            )}
+            {!loading && !answerError && (answers.length === 0
+              ? <p className="admission-empty">Tidak ada jawaban tambahan.</p>
+              : answers.map((answer) => (
+                <article key={answer.id} className="admission-answer">
+                  <h4>{answer.label}</h4>
+                  {answer.attachment ? (
+                    <>
+                      <Button variant="outline" size="sm" disabled={!!downloadId} onClick={() => void download(answer)}>
+                        <Download size={14} />{downloadId === answer.id ? "Menyiapkan…" : "Unduh lampiran"}
+                      </Button>
+                      {attachmentError === answer.id && <p className="program-error mt-2" role="alert">Lampiran belum dapat diunduh. Coba lagi.</p>}
+                    </>
+                  ) : <p>{answer.value_text ?? (answer.value_json == null ? "Belum diisi" :
+                    typeof answer.value_json === "string" ? answer.value_json : JSON.stringify(answer.value_json))}</p>}
+                </article>
+              )))}
+          </section>
+        )}
+        {section === "notes" && (
+          <section className="admission-detail-panel" aria-label="Catatan peninjauan">
+            <label className="admission-section-title" htmlFor="admission-notes">Catatan internal</label>
+            <textarea id="admission-notes" className="field-control min-h-28" maxLength={4000} value={notes}
+              onChange={(event) => setNotesDraft(event.target.value)} disabled={busy}
+              aria-describedby="admission-notes-help" placeholder="Catatan pemeriksaan untuk pengelola…" />
+            <p className="admission-match-count" id="admission-notes-help">{notes.length}/4.000 · Hanya terlihat oleh pengelola</p>
+            {notesRequired && !notes.trim() && <p className="program-error">Catatan keputusan wajib diisi untuk status ini.</p>}
+            <div className="admission-detail-actions">
+              <Button size="sm" variant="outline" onClick={() => void saveNotes()}
+                disabled={busy || refreshing || !dirtyNotes || (notesRequired && !notes.trim())}>
+                {busy ? "Menyimpan…" : "Simpan catatan"}
+              </Button>
+              {dirtyNotes && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setNotesDraft(null)}>Batalkan perubahan</Button>}
+            </div>
+          </section>
+        )}
+      </div>
+      {actionError && <p className="program-error" role="alert">{actionError}</p>}
+      {answerError && section !== "answers" && (
+        <div className="admission-workspace-alert" role="alert">
+          <p>{answerError}</p>
+          <Button size="sm" variant="outline" onClick={() => setSection("answers")}>Buka jawaban</Button>
         </div>
       )}
-      <section className="space-y-3">
-        <h4 className="admission-section-title">
-          <FileText size={16} />
-          Jawaban formulir
-        </h4>
-        {loading ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            Memuat jawaban…
-          </p>
-        ) : !answers.length ? (
-          <p className="text-sm text-muted-foreground">
-            Tidak ada jawaban tambahan.
-          </p>
-        ) : (
-          answers.map((answer) => (
-            <article key={answer.id} className="admission-answer">
-              <h5>{answer.label}</h5>
-              {answer.value_text?.startsWith("applicants/") ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!!downloadId}
-                  onClick={() => void download(answer)}
-                >
-                  <Download size={14} />
-                  {downloadId === answer.id ? "Menyiapkan…" : "Unduh lampiran"}
-                </Button>
-              ) : (
-                <p>
-                  {answer.value_text ??
-                    (answer.value_json !== null
-                      ? typeof answer.value_json === "string"
-                        ? answer.value_json
-                        : JSON.stringify(answer.value_json)
-                      : "Belum diisi")}
-                </p>
-              )}
-            </article>
-          ))
-        )}
-      </section>
-      <section className="space-y-3">
-        <label className="admission-section-title" htmlFor="admission-notes">
-          Catatan internal
-        </label>
-        <textarea
-          id="admission-notes"
-          className="field-control min-h-24"
-          maxLength={4000}
-          value={notes}
-          onChange={(event) => setNotes(event.target.value)}
-          placeholder="Catatan pemeriksaan untuk pengelola…"
-        />
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-xs text-muted-foreground">
-            {notes.length}/4.000 · Tidak dikirim ke pendaftar
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || notes === (row.notes ?? "")}
-            onClick={() => void saveNotes()}
-          >
-            {busy ? "Menyimpan…" : "Simpan catatan"}
-          </Button>
-        </div>
-      </section>
-      <div className="wizard-footer">
-        <Button variant="outline" onClick={onClose} disabled={busy}>
-          Tutup
+      <div className="admission-detail-footer">
+        <Button variant="ghost" size="icon" disabled={refreshing || busy} onClick={onRefresh} aria-label="Muat ulang status pendaftaran">
+          <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
         </Button>
-        {currentStatus !== "accepted" && (
-          <Button
-            disabled={loading || !!error || !row.programs}
-            onClick={() => setDecision(true)}
-          >
-            {status === "rejected"
-              ? "Buka kembali review"
-              : "Proses pendaftaran"}
-            <ArrowRight size={15} />
+        <Button variant="outline" disabled={busy} onClick={onClose}>Kembali ke antrean</Button>
+        {onNext && <Button variant="outline" disabled={busy || dirtyNotes || refreshing} onClick={onNext}>Berikutnya <ArrowRight size={15} /></Button>}
+        {status !== "accepted" && (
+          <Button disabled={busy || loading || refreshing || !!answerError || !row.programs} onClick={() => setDecision(true)}>
+            {status === "rejected" ? "Buka kembali review" : "Proses pendaftaran"}
           </Button>
         )}
       </div>
       {decision && (
-        <AdmissionDecisionDialog
-          row={row}
-          initialNotes={notes}
+        <AdmissionDecisionDialog row={row} initialNotes={notes} basePath={basePath}
           onClose={() => setDecision(false)}
           onSaved={(result, message, savedNotes) => {
-            setSaved(result);
-            setNotes(savedNotes);
             setDecision(false);
-            onSaved(message);
-          }}
-        />
+            saved(result, message, savedNotes);
+          }} />
       )}
     </Dialog>
   );
