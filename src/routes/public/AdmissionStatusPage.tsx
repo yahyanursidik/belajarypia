@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Search, Activity, User, BookOpen, AlertCircle, ChevronLeft, Loader2, Clock, CheckCircle, XCircle } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
@@ -7,6 +7,7 @@ import { Input } from "../../components/ui/input";
 import { supabase } from "../../lib/supabase";
 import { admissionSelectionStage, applicantStatusLabels, type ApplicantStatus } from "../../lib/admission";
 import { useAuthSession } from "../../app/providers/authSessionContext";
+import { pretestPath } from "../../lib/admissionPretest";
 
 type StatusResult = {
   id: string;
@@ -15,6 +16,9 @@ type StatusResult = {
   program_name: string;
   selection_required?: boolean;
   selection_approved_at?: string | null;
+  program_id?: string;
+  choice_id?: string;
+  pretest_progress?: "pending" | "submitted" | null;
 };
 
 async function lookupStatus(email: string, phone: string, signal: AbortSignal) {
@@ -250,6 +254,17 @@ export function AdmissionStatusPage() {
                                   <p className="text-xs sm:text-sm leading-relaxed opacity-90">{description}</p>
                                 </div>
                               </div>
+                              {app.pretest_progress && app.program_id && app.choice_id && (
+                                <div className="pretest-profile-summary mt-3">
+                                  <div>
+                                    <h4>Pre-test</h4>
+                                    <p>{app.pretest_progress === "submitted" ? "Jawaban sudah dikirim" : "Jawaban belum dikirim"}</p>
+                                  </div>
+                                  <Button size="sm" variant="outline" asChild>
+                                    <Link to={pretestPath(app.program_id, app.choice_id)}>{app.pretest_progress === "submitted" ? "Lihat hasil pre-test" : "Buka pre-test"}</Link>
+                                  </Button>
+                                </div>
+                              )}
                             </div>
                           </div>
                         );

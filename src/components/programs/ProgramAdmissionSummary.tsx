@@ -31,6 +31,7 @@ export function ProgramAdmissionSummary({ program, settingsPath, invitePath, rev
   }, [program.id, needsForms, reload]);
 
   const publication = !needsForms || forms ? programAdmissionPublication(program, forms ?? []) : null;
+  const pretestPath = `${settingsPath}${settingsPath.includes("?") ? "&" : "?"}bagian=pre-test`;
   return (
     <section className="program-panel program-overview-card">
       <header>
@@ -68,6 +69,7 @@ export function ProgramAdmissionSummary({ program, settingsPath, invitePath, rev
       )}
       <footer className="program-workspace-actions">
         <Button variant="outline" size="sm" asChild><Link to={settingsPath}>Atur pendaftaran <ArrowRight size={15} /></Link></Button>
+        <Button variant="ghost" size="sm" asChild><Link to={pretestPath}>Atur pre-test</Link></Button>
         <Button variant="ghost" size="sm" asChild><Link to={reviewPath}>Tinjau pendaftar</Link></Button>
         {publication?.state !== "direct" && <Button variant="ghost" size="sm" asChild><Link to={invitePath}>Undangan grup</Link></Button>}
       </footer>

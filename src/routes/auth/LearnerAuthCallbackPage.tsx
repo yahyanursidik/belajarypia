@@ -5,6 +5,7 @@ import { Button } from "../../components/ui/button";
 import { FullPageLoader } from "../../components/ui/full-page-loader";
 import { useAuthSession } from "../../app/providers/authSessionContext";
 import { supabase } from "../../lib/supabase";
+import { consumePretestAuthReturn } from "../../lib/authRedirects";
 
 export function LearnerAuthCallbackPage() {
   const navigate = useNavigate();
@@ -35,7 +36,7 @@ export function LearnerAuthCallbackPage() {
         return;
       }
 
-      navigate("/learner", { replace: true });
+      navigate(consumePretestAuthReturn() ?? "/learner", { replace: true });
     }
 
     void prepareLearnerDashboard();

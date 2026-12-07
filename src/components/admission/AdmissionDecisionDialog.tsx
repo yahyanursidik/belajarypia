@@ -15,6 +15,7 @@ import {
 import type { Batch, ClassGroup, Halaqah } from "../../lib/enrollment";
 import { programSectionPath } from "../../lib/programWorkspace";
 import { supabase } from "../../lib/supabase";
+import { pretestBlocksAdmission } from "../../lib/admissionPretest";
 const actions = [
   {
     value: "approve_selection",
@@ -72,6 +73,7 @@ export function AdmissionDecisionDialog({
 }) {
   const previous = applicationStatus(row);
   const selectionPending = applicationSelectionStage(row) === "pending";
+  const pretestBlocked = pretestBlocksAdmission(row.admission_pretest_assignments);
   const [step, setStep] = useState(0);
   const [action, setAction] = useState<DecisionAction | "">(previous === "under_review" ? "" : "under_review");
   const [notes, setNotes] = useState(initialNotes);
@@ -144,7 +146,7 @@ export function AdmissionDecisionDialog({
   }, [withPlacement, row.program_id, retry]);
   const canAccept =
     ["submitted", "under_review", "revision_requested"].includes(previous) &&
-    row.programs?.status === "active" && !selectionPending;
+    row.programs?.status === "active" && !selectionPending && !pretestBlocked;
   const decisionLabel = action === "approve_selection" ? "Lolos seleksi" : action ? applicantStatusLabels[action] : "";
   const availableClasses = groups.classes.filter((group) => (group.batch_id ?? "") === placement.batch);
   const availableHalaqahs = groups.halaqahs.filter((group) => group.class_id === placement.classId);
@@ -240,6 +242,7 @@ export function AdmissionDecisionDialog({
                     disabled={
                       (previous === "rejected" &&
                         item.value !== "under_review") ||
+                      (item.value === "approve_selection" && pretestBlocked) ||
                       (item.value === "accepted" && !canAccept)
                     }
                     onChange={() => setAction(item.value)}
@@ -252,7 +255,7 @@ export function AdmissionDecisionDialog({
                 </label>
               ))}
             </div>
-            {selectionPending && (
+            {pretestBlocked ? <p className="program-notice">Pendaftar harus memenuhi nilai minimum pre-test sebelum dapat diterima. Lihat status pada bagian Pre-test.</p> : selectionPending && (
               <p className="program-notice">Luluskan tahap seleksi untuk membuka pilihan Terima &amp; daftarkan.</p>
             )}
             {row.programs?.status !== "active" && (

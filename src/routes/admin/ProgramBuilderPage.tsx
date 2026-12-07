@@ -3,6 +3,7 @@ import { ProgramSectionHeading, ProgramWorkspaceHeader } from "../../components/
 import { ProgramFormDialog } from "../../components/programs/ProgramFormDialog";
 import { ProgramPlacementDialog } from "../../components/programs/ProgramPlacementDialog";
 import { ProgramDialog } from "../../components/programs/ProgramDialog";
+import { QuestionImportDialog } from "../../components/programs/QuestionImportDialog";
 import { WizardSteps } from "../../components/ui/wizard-steps";
 import { filterProgramCurriculum, programAdmissionReviewPath, programDirectoryPath, programReviewReturnPath, programSectionPath, suggestProgramModuleCode, validateLessonSettings, validateProgramUpload, isHttpUrl, type ProgramSection } from "../../lib/programWorkspace";
 import { toDateTimeLocalValue } from "../../lib/admission";
@@ -57,7 +58,7 @@ import type {
 } from "../../lib/academic";
 import { inferFileCategory, requestSignedDownloadUrl, requestSignedUploadUrl } from "../../lib/documents";
 import type { Program } from "../../lib/organization";
-import { parseQuizImport, type ParsedImportQuestion, type QuizQuestionType } from "../../lib/quiz";
+import type { ParsedImportQuestion, QuizQuestionType } from "../../lib/quiz";
 import { supabase } from "../../lib/supabase";
 import { teachingRows } from "../../lib/teacherData";
 import { ProgramParticipants } from "./ProgramParticipants";
@@ -246,9 +247,7 @@ export function ProgramBuilderPage() {
   const [loadingQuestions, setLoadingQuestions] = useState<"quiz" | "bank" | "choices" | null>(null);
   const questionsRequest = useRef<AbortController | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [importText, setImportText] = useState("");
-  const [importPreview, setImportPreview] = useState<ParsedImportQuestion[]>([]);
-  const [importQuestionType, setImportQuestionType] = useState<QuizQuestionType>("multiple_choice");
+  const importRequest = useRef<{ bankId: string; questions: ParsedImportQuestion[]; ids: string[] } | null>(null);
   const [selectedBankItems, setSelectedBankItems] = useState<Record<string, boolean>>({});
 
   const [bankForm, setBankForm] = useState({ name: "", description: "" });
@@ -327,47 +326,27 @@ export function ProgramBuilderPage() {
   }, [selectedUploadFiles]);
 
   /* ── Loader Functions ── */
-  const parseQuestionsText = (text: string, type = importQuestionType) => {
-    setImportPreview(parseQuizImport(text, type));
-  };
-
-  const handleBulkImport = async () => {
-    if (!managingBankId) return;
-    setIsSubmitting(true);
-    setErrorMessage(null);
-
-    const validQuestions = importPreview.filter(q => q.isValid);
-    if (validQuestions.length === 0) {
-      setIsSubmitting(false);
-      return;
+  const handleBulkImport = async (questions: ParsedImportQuestion[]) => {
+    const bankId = managingBankId;
+    if (!bankId) throw new Error("Pilih bank soal terlebih dahulu.");
+    if (importRequest.current?.bankId !== bankId || importRequest.current.questions !== questions) {
+      importRequest.current = { bankId, questions, ids: questions.map(() => crypto.randomUUID()) };
     }
-
-    const insertData = validQuestions.map(q => {
-      const ops = q.options.map((opt) => opt.text);
-      const correctAnswerText = q.options.find((opt) => opt.label === q.correct_answer)?.text || null;
-
-      return {
-        question_bank_id: managingBankId,
-        question_type: q.question_type,
-        question_text: q.question_text,
-        options: ops,
-        correct_answer: q.question_type === "essay" ? null : correctAnswerText,
-        grading_guide: q.grading_guide || null,
-        points: q.points,
-      };
-    });
-
-    const { error } = await supabase.from("question_bank_items").insert(insertData);
-    if (error) {
-      setErrorMessage(error.message);
-    } else {
-      setMessage(`${validQuestions.length} soal berhasil diimpor.`);
-      setIsImportModalOpen(false);
-      setImportText("");
-      setImportPreview([]);
-      await reloadQuestions("bank", managingBankId);
-    }
-    setIsSubmitting(false);
+    const { ids } = importRequest.current;
+    const rows = questions.map((question, index) => ({
+      id: ids[index],
+      question_bank_id: bankId,
+      question_type: question.question_type,
+      question_text: question.question_text,
+      options: question.options.map(({ text }) => text),
+      correct_answer: question.options.find(({ label }) => label === question.correct_answer)?.text ?? null,
+      grading_guide: question.grading_guide || null,
+      points: question.points,
+    }));
+    const { error } = await supabase.from("question_bank_items").upsert(rows, { onConflict: "id", ignoreDuplicates: true });
+    if (error) throw new Error(error.code === "42501" ? "Anda tidak memiliki akses untuk mengimpor ke bank ini." : "Soal belum dapat disimpan. Coba lagi.");
+    setMessage(`${questions.length} soal berhasil diimpor.`);
+    await reloadQuestions("bank", bankId);
   };
 
   /* ── Data Loading ── */
@@ -2339,8 +2318,8 @@ export function ProgramBuilderPage() {
                 <Button disabled={loadingQuestions === "bank"} onClick={() => { setQuestionTarget("bank"); setEditingQuestionId(null); setQuestionForm(emptyQuestion); setIsCreateQuestionModalOpen(true); }}>
                   <Plus className="h-4 w-4 mr-2" /> Buat Soal Baru
                 </Button>
-                <Button variant="outline" disabled={loadingQuestions === "bank"} onClick={() => { setIsImportModalOpen(true); setImportText(""); setImportPreview([]); }}>
-                  <Upload className="h-4 w-4 mr-2" /> Impor Soal (Teks)
+                <Button variant="outline" disabled={loadingQuestions === "bank"} onClick={() => { importRequest.current = null; setIsImportModalOpen(true); }}>
+                  <Upload className="h-4 w-4 mr-2" /> Impor soal
                 </Button>
               </div>
 
@@ -2479,103 +2458,9 @@ export function ProgramBuilderPage() {
         </section>
       )}
 
-      {/* Modal Import Soal (Bulk Text) */}
-      {isImportModalOpen && (
-        <ProgramDialog title={"Impor soal dari teks"} busy={isSubmitting} error={errorMessage} wide={true} onClose={()=>{setIsImportModalOpen(false);setErrorMessage(null);}}>
-            <CardContent className="p-0 flex-1 overflow-y-auto bg-muted/10 grid grid-cols-1 md:grid-cols-2">
-              <div className="p-4 border-r bg-white flex flex-col">
-                <label className="text-sm font-semibold mb-2 block">Tipe Soal yang Diimpor</label>
-                <div className="mb-4 grid grid-cols-2 gap-2 rounded-lg border bg-muted/30 p-1">
-                  {([[
-                    "multiple_choice",
-                    "Pilihan Ganda",
-                  ], ["essay", "Esai"]] as const).map(([value, label]) => (
-                    <Button
-                      key={value}
-                      type="button"
-                      variant={importQuestionType === value ? "default" : "ghost"}
-                      onClick={() => {
-                        setImportQuestionType(value);
-                        parseQuestionsText(importText, value);
-                      }}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </div>
-                <label className="text-sm font-semibold mb-2 block" htmlFor="program-field-36">Teks Sumber Soal</label>
-                <textarea id="program-field-36"
-                  className="w-full h-[400px] p-4 text-sm border rounded-xl focus:ring-primary focus:border-primary font-mono text-slate-700 bg-slate-50"
-                  placeholder={importQuestionType === "essay"
-                    ? "1. Jelaskan makna ikhlas dalam menuntut ilmu.\nPanduan: Menjelaskan niat karena Allah dan contoh penerapannya.\nPoin: 20"
-                    : "1. Apa tujuan manusia diciptakan?\nA. Mencari ilmu\nB. Beribadah\nKunci: B\nPoin: 10"}
-                  value={importText}
-                  onChange={(e) => {
-                    setImportText(e.target.value);
-                    parseQuestionsText(e.target.value);
-                  }}
-                />
-                <div className="mt-4 p-3 bg-blue-50 text-blue-800 text-xs rounded-lg border border-blue-100">
-                  <strong>Format {importQuestionType === "essay" ? "esai" : "pilihan ganda"}:</strong><br />
-                  - Awali soal dengan angka & titik (<code>1. </code>, <code>2. </code>)<br />
-                  {importQuestionType === "essay" ? <>
-                    - Tambahkan <code>Panduan: ...</code> sebagai rubrik penilai<br />
-                    - Tambahkan <code>Poin: 10</code> untuk bobot soal
-                  </> : <>
-                    - Awali opsi dengan huruf (<code>A. </code>, <code>B. </code>)<br />
-                    - Tambahkan <code>Kunci: [A/B/C/D]</code> dan <code>Poin: 10</code>
-                  </>}
-
-                  <div className="mt-3 pt-3 border-t border-blue-200/50">
-                    <a href={importQuestionType === "essay" ? "/template-impor-soal-esai.txt" : "/template-impor-soal.txt"} download className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-blue-200 rounded text-blue-700 hover:bg-blue-50 transition-colors font-medium">
-                      <FileText className="w-3.5 h-3.5" />
-                      Unduh Contoh Format (.txt)
-                    </a>
-                  </div>
-                </div>
-              </div>
-              <div className="p-4 flex flex-col bg-slate-50 overflow-y-auto h-[500px]">
-                <label className="text-sm font-semibold mb-2 block">Pratinjau Hasil Impor ({importPreview.filter(q => q.isValid).length} Valid)</label>
-                {importPreview.length === 0 ? (
-                  <div className="text-center p-8 text-muted-foreground border border-dashed rounded-xl bg-white">
-                    Mulai mengetik/paste untuk melihat pratinjau.
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {importPreview.map((q, idx) => (
-                      <Card key={idx} className={`p-4 border-l-4 ${q.isValid ? 'border-l-emerald-500 shadow-sm' : 'border-l-red-500 bg-red-50'}`}>
-                        <p className="font-semibold text-sm mb-2">{idx + 1}. {q.question_text}</p>
-                        <div className="space-y-1 mb-3">
-                          {q.options.map((opt, oidx: number) => (
-                            <div key={oidx} className="text-xs flex gap-2">
-                              <span className="font-bold text-slate-500">{opt.label}.</span>
-                              <span className={opt.label === q.correct_answer ? "font-semibold text-emerald-700 bg-emerald-100 px-1 rounded" : "text-slate-600"}>
-                                {opt.text}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                        {q.question_type === "essay" && (
-                          <div className="mb-3 rounded-md bg-amber-50 p-2 text-xs text-amber-900">
-                            <span className="font-semibold">Panduan:</span> {q.grading_guide || "Tidak diisi"} · {q.points} poin
-                          </div>
-                        )}
-                        {!q.isValid && (
-                          <p className="text-xs text-red-600 font-medium">Format soal belum lengkap atau nilai poin tidak valid.</p>
-                        )}
-                      </Card>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </CardContent>
-            <div className="p-4 border-t flex justify-end gap-3 bg-slate-50 shrink-0">
-              <Button type="button" variant="outline" onClick={() => setIsImportModalOpen(false)}>Batal</Button>
-              <Button disabled={isSubmitting || importPreview.filter(q => q.isValid).length === 0} onClick={handleBulkImport}>
-                {isSubmitting ? "Menyimpan..." : `Simpan ${importPreview.filter(q => q.isValid).length} Soal`}
-              </Button>
-            </div>
-          </ProgramDialog>
+      {isImportModalOpen && managingBankId && (
+        <QuestionImportDialog destination="bank" description={`Simpan ke bank soal ${questionBanks.find((bank) => bank.id === managingBankId)?.name ?? "yang dipilih"}.`}
+          onImport={handleBulkImport} onClose={() => setIsImportModalOpen(false)} />
       )}
 
         </div>

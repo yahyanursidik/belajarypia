@@ -22,7 +22,7 @@ import {
   type TurnstileWidgetHandle,
 } from "@/components/auth/TurnstileWidget";
 import { canAccessPath, getDashboardPathForRole } from "../../lib/auth";
-import { getAuthRedirectUrl } from "../../lib/authRedirects";
+import { getAuthRedirectUrl, pretestAuthReturn, rememberPretestAuthReturn } from "../../lib/authRedirects";
 import { getThemeStyles } from "../../lib/theme";
 import { useSystemSettings } from "../../lib/useSystemSettings";
 
@@ -149,10 +149,11 @@ export function LoginPage({ portal }: LoginPageProps) {
   const { settings } = useSystemSettings();
   const from = location.state as { from?: string } | null;
   const requestedPath = from?.from;
-  const dashboardPath = requestedPath?.startsWith("/") && !requestedPath.startsWith("//") &&
+  const pretestReturn = pretestAuthReturn(requestedPath);
+  const dashboardPath = pretestReturn ?? (requestedPath?.startsWith("/") && !requestedPath.startsWith("//") &&
     !requestedPath.startsWith("/auth") && canAccessPath(requestedPath, roles)
     ? requestedPath
-    : getDashboardPathForRole(primaryRole);
+    : getDashboardPathForRole(primaryRole));
   const Icon = BookOpenCheck;
   const isLearnerPortal = true;
   const isLearnerRegistration = isLearnerPortal && authMode === "register";
@@ -337,6 +338,7 @@ export function LoginPage({ portal }: LoginPageProps) {
 
                 let result: Awaited<ReturnType<typeof signUpLearner>>;
                 try {
+                  rememberPretestAuthReturn(pretestReturn);
                   result = await signUpLearner(
                     fullName,
                     normalizedEmail,
@@ -357,7 +359,8 @@ export function LoginPage({ portal }: LoginPageProps) {
                   return;
                 }
 
-                navigate("/learner", { replace: true });
+                rememberPretestAuthReturn(null);
+                navigate(pretestReturn ?? "/learner", { replace: true });
                 return;
               }
 
@@ -369,12 +372,10 @@ export function LoginPage({ portal }: LoginPageProps) {
                 turnstileRef.current?.reset();
               }
 
-              const from = location.state as { from?: string } | null;
-              const requestedPath = from?.from;
-              const destination = requestedPath?.startsWith("/") && !requestedPath.startsWith("//") &&
+              const destination = pretestReturn ?? (requestedPath?.startsWith("/") && !requestedPath.startsWith("//") &&
                 !requestedPath.startsWith("/auth") && canAccessPath(requestedPath, nextState.roles)
                 ? requestedPath
-                : getDashboardPathForRole(nextState.primaryRole);
+                : getDashboardPathForRole(nextState.primaryRole));
               navigate(destination, { replace: true });
             } catch (error: unknown) {
               console.error("Login gagal:", error);
@@ -556,8 +557,10 @@ export function LoginPage({ portal }: LoginPageProps) {
                   setSuccessMessage(null);
                   setIsSubmitting(true);
                   try {
+                    rememberPretestAuthReturn(pretestReturn);
                     await signInLearnerWithGoogle();
                   } catch (error: unknown) {
+                    rememberPretestAuthReturn(null);
                     setErrorMessage(getAuthErrorMessage(error, authMode === "register" ? "register" : "login"));
                     setIsSubmitting(false);
                   }

@@ -15,6 +15,7 @@ import {
 } from "./admission.ts";
 import { normalizeWhatsAppNumber } from "./contact.ts";
 import { formatWibDateTime, inWibDateRange, validDateKey } from "./dateRange.ts";
+import type { PretestSummary } from "./admissionPretest.ts";
 export type AdmissionProgram = {
   id: string;
   code: string;
@@ -36,6 +37,7 @@ export type ApplicationRow = {
   enrollment_id?: string | null;
   selection_required?: boolean;
   selection_approved_at?: string | null;
+  admission_pretest_assignments?: PretestSummary | null;
   applicants: Applicant;
   programs: AdmissionProgram | null;
 };
@@ -150,6 +152,9 @@ function matchesAdmissionStatus(row: ApplicationRow, status: string) {
     case "pending": return pendingAdmission(applicationStatus(row));
     case "selection_pending": return applicationSelectionStage(row) === "pending";
     case "selection_approved": return applicationSelectionStage(row) === "approved";
+    case "pretest_pending": return row.admission_pretest_assignments?.status === "pending" || row.admission_pretest_assignments?.status === "in_progress";
+    case "pretest_submitted": return row.admission_pretest_assignments?.score != null;
+    case "pretest_below_minimum": return row.admission_pretest_assignments?.status === "below_minimum";
     default: return applicationStatus(row) === status;
   }
 }

@@ -17,7 +17,7 @@ const submission = {
   p_phone: "+6281234567890",
 };
 
-async function loadFunction() {
+async function loadFunction(pretestErrorCode = null) {
   let handle;
   const submissions = [];
   const env = {
@@ -39,9 +39,14 @@ async function loadFunction() {
     this.setExport("createClient", () => ({
       auth: { getUser: async () => ({ data: { user: null } }) },
       rpc: async (name, args) => {
-        assert.equal(name, "submit_program_application");
+        const expected = Object.hasOwn(args, "p_pretest_access_hash") ? "submit_program_application_with_pretest" : "submit_program_application";
+        assert.equal(name, expected);
         submissions.push(JSON.parse(JSON.stringify(args)));
-        return { data: "pendaftar-uji" };
+        if (name === "submit_program_application_with_pretest" && pretestErrorCode) {
+          return { error: { code: pretestErrorCode, message: "Penyimpanan belum dapat diproses." } };
+        }
+        return { data: expected === "submit_program_application_with_pretest"
+          ? { applicant_id: "pendaftar-uji", pretest_choice_id: "pengajuan-uji" } : "pendaftar-uji" };
       },
     }));
   }, { context }));
@@ -80,7 +85,7 @@ test("the capability response confirms form support without reading or writing s
   const { handle, submissions } = await loadFunction();
   const response = await handle(new Request(endpoint, { headers: { Origin: origin } }));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { configured_forms: true });
+  assert.deepEqual(await response.json(), { configured_forms: true, pretest_receipts: true });
   assert.match(response.headers.get("access-control-allow-methods"), /\bGET\b/);
   assert.deepEqual(submissions, []);
 });
@@ -129,4 +134,29 @@ test("configured submissions forward the form version and actual checkbox values
   assert.equal(submissions[0].p_answers[0].value_json, false);
   assert.equal((await submit(handle, { ...submission, p_commitment_accepted: "true" })).status, 400);
   assert.equal(submissions.length, 1);
+});
+
+test("pre-test assignments return a choice ID and accept only a validated receipt digest", async () => {
+  const { handle, submissions } = await loadFunction();
+  const hash = "a".repeat(64);
+  const response = await submit(handle, { ...submission, p_pretest_access_hash: hash });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { applicant_id: "pendaftar-uji", pretest_choice_id: "pengajuan-uji" });
+  assert.equal(submissions[0].p_pretest_access_hash, hash);
+  assert.equal(submissions[0].p_form_id, null);
+  assert.equal((await submit(handle, { ...submission, p_pretest_access_hash: "tautan-palsu" })).status, 400);
+  assert.equal(submissions.length, 1);
+});
+
+test("ordinary registration falls back only when the pre-test signature is absent", async () => {
+  const legacy = await loadFunction("PGRST202");
+  const response = await submit(legacy.handle, { ...submission, p_pretest_access_hash: "a".repeat(64) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { applicant_id: "pendaftar-uji" });
+  assert.equal(legacy.submissions.length, 2);
+  assert.equal(Object.hasOwn(legacy.submissions[1], "p_pretest_access_hash"), false);
+  assert.equal(Object.hasOwn(legacy.submissions[1], "p_form_id"), false);
+  const error = await loadFunction("P0001");
+  assert.equal((await submit(error.handle, { ...submission, p_pretest_access_hash: null })).status, 400);
+  assert.equal(error.submissions.length, 1);
 });
