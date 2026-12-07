@@ -76,6 +76,15 @@ test("preflight allows the public form headers without writing an application", 
   assert.deepEqual(submissions, []);
 });
 
+test("the capability response confirms form support without reading or writing submissions", async () => {
+  const { handle, submissions } = await loadFunction();
+  const response = await handle(new Request(endpoint, { headers: { Origin: origin } }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { configured_forms: true });
+  assert.match(response.headers.get("access-control-allow-methods"), /\bGET\b/);
+  assert.deepEqual(submissions, []);
+});
+
 test("submission without a challenge token sends the form answers to the database", async () => {
   const { handle, submissions } = await loadFunction();
   const response = await submit(handle, {
@@ -102,4 +111,22 @@ test("missing required data and malformed answers leave the database untouched",
   assert.equal(incomplete.status, 400);
   assert.deepEqual(await incomplete.json(), { error: "Data pendaftaran wajib belum lengkap." });
   assert.deepEqual(submissions, []);
+});
+
+test("configured submissions forward the form version and actual checkbox values", async () => {
+  const { handle, submissions } = await loadFunction();
+  const response = await submit(handle, {
+    ...submission,
+    p_form_id: "form-uji",
+    p_form_updated_at: "2026-12-07T10:00:00Z",
+    p_commitment_accepted: true,
+    p_answers: [{ field_key: "schedule", value_json: false }],
+  });
+  assert.equal(response.status, 200);
+  assert.equal(submissions[0].p_form_id, "form-uji");
+  assert.equal(submissions[0].p_form_updated_at, "2026-12-07T10:00:00Z");
+  assert.equal(submissions[0].p_commitment_accepted, true);
+  assert.equal(submissions[0].p_answers[0].value_json, false);
+  assert.equal((await submit(handle, { ...submission, p_commitment_accepted: "true" })).status, 400);
+  assert.equal(submissions.length, 1);
 });

@@ -4,11 +4,13 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { WizardSteps } from "../ui/wizard-steps";
 import { useAuthSession } from "../../app/providers/authSessionContext";
-import { loadAdmissionGroupClaims, loadProgramAdmissionForms, type AdmissionGroupClaim } from "../../lib/admissionData";
+import { admissionCommitmentPath } from "../../lib/admission";
+import { admissionConfigurationReady, loadAdmissionGroupClaims, loadProgramAdmissionForms, type AdmissionGroupClaim } from "../../lib/admissionData";
 import {
   admissionEditorSteps,
   admissionMutationError,
   admissionWindowLabels,
+  configuredFormChanges,
   draftFromForm,
   findAdmissionDraftIssue,
   programAdmissionPublication,
@@ -23,7 +25,7 @@ import type { MvpFeatureFlags } from "../../lib/organization";
 import { supabase } from "../../lib/supabase";
 import { AdmissionDraftReview, AdmissionGroupsFields, AdmissionQuestionsFields, AdmissionSettingsFields } from "./AdmissionFormSteps";
 
-type EditorData = { program: AdmissionProgram; forms: AdmissionForm[]; savedDraft: FormDraft };
+type EditorData = { program: AdmissionProgram; forms: AdmissionForm[]; savedDraft: FormDraft; configurationReady: boolean };
 type StoredDraft = { draft: FormDraft; step?: AdmissionEditorStep };
 
 function readStoredDraft(key: string): StoredDraft | null {
@@ -42,7 +44,7 @@ function readStoredDraft(key: string): StoredDraft | null {
 
 const stepNotes = [
   "Pilih cara mendaftar dan atur kapan formulir dapat diisi.",
-  "Tambahkan informasi yang diperlukan untuk meninjau pendaftar.",
+  "Susun pertanyaan dan halaman komitmen sesuai kebutuhan program.",
   "Kelola undangan WhatsApp atau Telegram untuk pendaftar.",
   "Periksa perubahan sebelum menerapkannya pada pendaftaran program.",
 ];
@@ -87,6 +89,8 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
         if (signal.aborted) return;
         if (programResult.error || !programResult.data) throw programResult.error ?? new Error();
         const program = programResult.data as AdmissionProgram;
+        const forms = [...programForms, ...globalForms];
+        const readiness = admissionConfigurationReady(forms, signal);
         const form = programForms[0] ?? null;
         let fields: AdmissionField[] = [];
         let recordedClaims: AdmissionGroupClaim[] = [];
@@ -105,10 +109,12 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
         }
 
         const savedDraft = draftFromForm(form, program, fields);
+        const configurationReady = await readiness;
+        if (signal.aborted) return;
         const stored = ignoreStored.current ? null : readStoredDraft(storageKey);
         ignoreStored.current = false;
-        setEditor({ program, forms: [...programForms, ...globalForms], savedDraft });
-        setDraft(stored?.draft ?? savedDraft);
+        setEditor({ program, forms, savedDraft, configurationReady });
+        setDraft(stored ? { ...savedDraft, ...stored.draft } : savedDraft);
         setClaims(recordedClaims);
         setClaimsError(usageFailed);
         if (stored?.step !== undefined && Object.hasOwn(admissionEditorSteps, stored.step) && initialStep === undefined) setStep(stored.step);
@@ -193,6 +199,10 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
 
   async function save() {
     if (!draft || !editor || busy || stale) return;
+    if (!editor.configurationReady && configuredFormChanges(draft, editor.savedDraft)) {
+      setError("Simpan perubahan seleksi, komitmen, dan jenis pertanyaan baru setelah layanan pendaftaran diperbarui.");
+      return;
+    }
     const problem = findAdmissionDraftIssue(draft, editor.program);
     if (problem) {
       showStep(problem.step, problem.message);
@@ -214,6 +224,11 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
           description: draft.description,
           status: draft.status,
           direct: draft.direct,
+          ...(editor.configurationReady ? {
+            selection_required: draft.selection_required,
+            selection_instructions: draft.selection_instructions,
+            commitment: draft.commitment_required ? draft.commitment : null,
+          } : {}),
           registration_open_at: draft.registration_open_at,
           registration_close_at: draft.registration_close_at,
           group_settings: draft.group_settings,
@@ -278,6 +293,7 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
             {publication.form && <span className="admission-editor-hint">
               {publication.form.program_id ? publication.form.title : `Formulir umum · ${publication.form.title}`}
             </span>}
+            {publication.form?.selection_required && <span className="admission-badge admission-tone-violet">Seleksi wajib</span>}
           </p>
           {!publication.path && <p className="admission-editor-hint">
             {publication.state === "inactive" ? "Aktifkan program agar pendaftaran dapat dibuka." : "Tautan tersedia setelah pengaturan pendaftaran diaktifkan dan disimpan."}
@@ -294,6 +310,13 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
               <Button size="sm" variant="outline" asChild><a href={publication.path} target="_blank" rel="noreferrer">
                 {publication.state === "direct" ? "Buka katalog" : "Buka formulir"} <ExternalLink size={15} />
               </a></Button>
+              {publication.form?.commitment && (
+                <Button size="sm" variant="outline" asChild>
+                  <a href={admissionCommitmentPath(publication.path, publication.form)} target="_blank" rel="noopener noreferrer">
+                    Buka komitmen <ExternalLink size={15} />
+                  </a>
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -302,6 +325,9 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
         <p role="status">{message || (dirty ? "Draf lokal belum diterapkan" : draft.id ? "Pengaturan tersimpan" : "Siapkan formulir pertama")}</p>
         {dirty && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setDiscardConfirm(true)}>Buang draf lokal</Button>}
       </div>
+      {!editor.configurationReady && (
+        <p className="program-notice">Pengaturan seleksi, komitmen, dan jenis pertanyaan baru tersedia setelah layanan pendaftaran diperbarui.</p>
+      )}
 
       {stale && <div className="program-notice" role="status">Versi server sudah berubah sejak draf ini dibuat. Periksa isian draf, lalu buang draf lokal untuk memakai versi terbaru.</div>}
       {discardConfirm && (
@@ -316,14 +342,14 @@ export function AdmissionFormEditor({ programId, initialStep, onFlagsChanged, on
       <fieldset disabled={busy} className="admission-wizard-content">
         <div className="admission-editor-heading">
           <h3 ref={stepHeading} tabIndex={-1} aria-describedby={error ? "admission-step-error" : undefined}>{admissionEditorSteps[step]}</h3>
-          <p>{stepNotes[step]}</p>
+          <p>{step === 1 && !editor.configurationReady ? "Susun pertanyaan sesuai kebutuhan program." : stepNotes[step]}</p>
         </div>
         {error && <div id="admission-step-error" className="program-error flex flex-wrap items-center justify-between gap-2" role="alert">
           <span>{error}</span>
           {/muat ulang/i.test(error) && <Button type="button" variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>Muat ulang versi server</Button>}
         </div>}
-        {step === 0 && <AdmissionSettingsFields draft={draft} update={change} />}
-        {step === 1 && <AdmissionQuestionsFields draft={draft} update={change} />}
+        {step === 0 && <AdmissionSettingsFields draft={draft} update={change} configurationReady={editor.configurationReady} />}
+        {step === 1 && <AdmissionQuestionsFields draft={draft} update={change} configurationReady={editor.configurationReady} />}
         {step === 2 && <AdmissionGroupsFields draft={draft} update={change} usage={usage} savedGroups={editor.savedDraft.group_settings}
           usageUnavailable={claimsError} onRetry={() => setReload((value) => value + 1)} />}
         {step === 3 && (

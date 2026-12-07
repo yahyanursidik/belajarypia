@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ExternalLink, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ClipboardCheck, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { getRegistrationWindowState, type GroupSettings } from "../../lib/admission";
@@ -9,6 +9,7 @@ import {
   admissionGroupLabels,
   admissionPlatformLabels,
   admissionWindowLabels,
+  requiresConfiguredForm,
   validHttpLink,
   type AdmissionEditorStep,
   type AdmissionField,
@@ -24,7 +25,21 @@ const scheduleFields = [
   { key: "registration_close_at", label: "Ditutup pada", clear: "Kosongkan waktu tutup" },
 ] as const;
 
-export function AdmissionSettingsFields({ draft, update }: { draft: FormDraft; update: UpdateDraft }) {
+const questionPresets = {
+  blank: { name: "Pertanyaan kosong", label: "", field_type: "text", is_required: false, help_text: "" },
+  motivation: { name: "Motivasi", label: "Motivasi mengikuti program", field_type: "textarea", is_required: true, help_text: "" },
+  checkbox: { name: "Pernyataan dengan kotak centang", label: "Saya dapat mengikuti jadwal program", field_type: "checkbox", is_required: false, help_text: "" },
+  drive: {
+    name: "Tautan Google Drive", label: "Dokumen pendukung", field_type: "google_drive", is_required: false,
+    help_text: "Tempel tautan berbagi dan berikan akses baca kepada pengelola program.",
+  },
+} as const;
+
+export function AdmissionSettingsFields({ draft, update, configurationReady }: {
+  draft: FormDraft;
+  update: UpdateDraft;
+  configurationReady: boolean;
+}) {
   const id = useId();
   const changeSchedule = (key: ScheduleKey, local: string) =>
     update({ [key]: fromWibDateTimeLocal(local) });
@@ -47,6 +62,27 @@ export function AdmissionSettingsFields({ draft, update }: { draft: FormDraft; u
       </fieldset>
 
       {draft.direct && <p className="program-notice">Formulir disimpan sebagai draf selama daftar langsung aktif. Pertanyaan dan undangan bisa dipakai lagi saat mode formulir diaktifkan.</p>}
+
+      {!draft.direct && configurationReady && (
+        <fieldset className="admission-editor-fieldset">
+          <legend>Seleksi dan persetujuan</legend>
+          <label className="admission-form-toggle">
+            <input type="checkbox" checked={draft.selection_required} onChange={(event) => update({ selection_required: event.target.checked })} />
+            <span>
+              <strong>Wajib lolos seleksi sebelum diterima</strong>
+              <small>Admin menyetujui hasil seleksi sebelum menerima pendaftar dan menentukan kelas.</small>
+            </span>
+          </label>
+          {draft.selection_required && (
+            <label className="admission-long-field">
+              Petunjuk seleksi untuk calon peserta
+              <textarea className="field-control min-h-24" maxLength={2000} value={draft.selection_instructions}
+                onChange={(event) => update({ selection_instructions: event.target.value })}
+                placeholder="Siapkan portofolio dan tunggu jadwal wawancara dari pengelola." />
+            </label>
+          )}
+        </fieldset>
+      )}
 
       <div className="admission-form-grid-fields">
         <label>
@@ -88,10 +124,15 @@ export function AdmissionSettingsFields({ draft, update }: { draft: FormDraft; u
   );
 }
 
-export function AdmissionQuestionsFields({ draft, update }: { draft: FormDraft; update: UpdateDraft }) {
+export function AdmissionQuestionsFields({ draft, update, configurationReady }: {
+  draft: FormDraft;
+  update: UpdateDraft;
+  configurationReady: boolean;
+}) {
   const pendingFocus = useRef<string | null>(null);
   const questionInputs = useRef(new Map<string, HTMLInputElement>());
   const [removeKey, setRemoveKey] = useState<string | null>(null);
+  const [preset, setPreset] = useState<keyof typeof questionPresets>("blank");
   useLayoutEffect(() => {
     if (!pendingFocus.current) return;
     const field = questionInputs.current.get(pendingFocus.current);
@@ -101,7 +142,8 @@ export function AdmissionQuestionsFields({ draft, update }: { draft: FormDraft; 
   function addQuestion() {
     const field_key = `q_${crypto.randomUUID().replaceAll("-", "")}`;
     pendingFocus.current = field_key;
-    update({ fields: [...draft.fields, { field_key, label: "", field_type: "text", is_required: false, options_json: null, order_no: draft.fields.length }] });
+    const { label, field_type, is_required, help_text } = questionPresets[preset];
+    update({ fields: [...draft.fields, { field_key, label, field_type, is_required, help_text, options_json: null, order_no: draft.fields.length }] });
   }
   function changeQuestion(index: number, patch: Partial<AdmissionField>) {
     update({ fields: draft.fields.map((field, position) => position === index ? { ...field, ...patch } : field) });
@@ -117,11 +159,17 @@ export function AdmissionQuestionsFields({ draft, update }: { draft: FormDraft; 
   return (
     <div className="admission-editor-stack">
       <p className="admission-editor-hint">Formulir sudah memuat nama, email, WhatsApp, jenis kelamin, tanggal lahir, dan kota. Gunakan bagian ini untuk pertanyaan khusus program.</p>
-      <div className="admission-step-actions">
-        <span>{draft.fields.length} pertanyaan tambahan</span>
-        <Button type="button" variant="outline" size="sm" onClick={addQuestion} disabled={draft.fields.length >= 100}><Plus size={16} />Tambah pertanyaan</Button>
+      <div className="admission-question-add">
+        <label className="admission-long-field">
+          Templat pertanyaan
+          <select className="field-control" value={preset} onChange={(event) => setPreset(event.target.value as keyof typeof questionPresets)}>
+            {Object.entries(questionPresets).filter(([, template]) => configurationReady || !requiresConfiguredForm(template.field_type))
+              .map(([key, template]) => <option value={key} key={key}>{template.name}</option>)}
+          </select>
+        </label>
+        <Button type="button" onClick={addQuestion} disabled={draft.fields.length >= 100}><Plus size={16} />Tambah pertanyaan</Button>
       </div>
-      {!draft.fields.length && <p className="admission-editor-empty">Jika data diri sudah cukup, lanjutkan ke undangan grup.</p>}
+      {draft.fields.length > 0 && <p className="admission-editor-hint" role="status">{draft.fields.length} pertanyaan tambahan</p>}
       {draft.fields.map((field, index) => (
         <section className="admission-question-card" key={field.field_key}>
           <header>
@@ -158,7 +206,9 @@ export function AdmissionQuestionsFields({ draft, update }: { draft: FormDraft; 
                 const field_type = event.target.value as AdmissionField["field_type"];
                 changeQuestion(index, { field_type, options_json: field_type === "select" ? ["", ""] : null });
               }}>
-                {Object.entries(admissionFieldLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                {(Object.keys(admissionFieldLabels) as AdmissionField["field_type"][])
+                  .filter((value) => configurationReady || value === field.field_type || !requiresConfiguredForm(value))
+                  .map((value) => <option value={value} key={value}>{admissionFieldLabels[value]}</option>)}
               </select>
             </label>
             {field.field_type === "select" && (
@@ -168,13 +218,43 @@ export function AdmissionQuestionsFields({ draft, update }: { draft: FormDraft; 
                   onChange={(event) => changeQuestion(index, { options_json: event.target.value.split("\n") })} />
               </label>
             )}
+            {configurationReady && <label className="admission-field-wide">
+              Petunjuk jawaban (opsional)
+              <Input maxLength={500} value={field.help_text ?? ""}
+                onChange={(event) => changeQuestion(index, { help_text: event.target.value })} />
+            </label>}
             <label className="admission-checkbox">
               <input type="checkbox" checked={field.is_required} onChange={(event) => changeQuestion(index, { is_required: event.target.checked })} />
-              Wajib dijawab
+              {field.field_type === "checkbox" ? "Wajib dicentang" : "Wajib dijawab"}
             </label>
           </div>
         </section>
       ))}
+      {configurationReady && <fieldset className="admission-editor-fieldset admission-commitment-editor">
+        <legend>Komitmen program</legend>
+        <label className="admission-form-toggle">
+          <input type="checkbox" checked={draft.commitment_required} onChange={(event) => update({ commitment_required: event.target.checked })} />
+          <span>
+            <strong>Wajib menyetujui komitmen saat mendaftar</strong>
+            <small>Formulir akan menampilkan tautan ke halaman komitmen dan kotak persetujuan.</small>
+          </span>
+        </label>
+        {draft.commitment_required && (
+          <div className="admission-editor-stack">
+            <label className="admission-long-field">
+              Judul halaman komitmen
+              <Input value={draft.commitment.title} maxLength={180} required
+                onChange={(event) => update({ commitment: { ...draft.commitment, title: event.target.value } })} />
+            </label>
+            <label className="admission-long-field">
+              Isi komitmen program
+              <textarea className="field-control min-h-40" value={draft.commitment.body} maxLength={12000} required
+                onChange={(event) => update({ commitment: { ...draft.commitment, body: event.target.value } })}
+                placeholder="Tuliskan jadwal, ketentuan kehadiran, dan tanggung jawab peserta." />
+            </label>
+          </div>
+        )}
+      </fieldset>}
     </div>
   );
 }
@@ -295,10 +375,14 @@ export function AdmissionDraftReview({ draft, goTo }: { draft: FormDraft; goTo: 
         {draft.description && <p className="admission-review-description">{draft.description}</p>}
         <dl>
           <div><dt>Cara daftar</dt><dd>{draft.direct ? "Daftar langsung" : "Formulir dan tinjauan"}</dd></div>
+          {!draft.direct && <div><dt>Tahap seleksi</dt><dd>{draft.selection_required ? "Persetujuan seleksi wajib" : "Tinjauan pendaftaran"}</dd></div>}
           <div><dt>Status formulir</dt><dd>{draft.direct ? "Draf" : admissionWindowLabels[getRegistrationWindowState(draft)]}</dd></div>
           <div><dt>Dibuka pada</dt><dd>{draft.registration_open_at ? `${formatWibDateTime(draft.registration_open_at)} WIB` : "Tanpa batas awal"}</dd></div>
           <div><dt>Ditutup pada</dt><dd>{draft.registration_close_at ? `${formatWibDateTime(draft.registration_close_at)} WIB` : "Tanpa batas akhir"}</dd></div>
         </dl>
+        {!draft.direct && draft.selection_required && draft.selection_instructions && (
+          <p className="admission-review-description">{draft.selection_instructions}</p>
+        )}
       </section>
       {!draft.direct && (
         <>
@@ -312,10 +396,18 @@ export function AdmissionDraftReview({ draft, goTo }: { draft: FormDraft; goTo: 
               {draft.fields.map((field) => <li key={field.field_key}>
                 <strong>{field.label}</strong>
                 <small>{admissionFieldLabels[field.field_type]} · {field.is_required ? "Wajib" : "Opsional"}</small>
+                {field.help_text && <small>{field.help_text}</small>}
                 {field.field_type === "select" && <ul>{field.options_json?.map((option, index) => <li key={index}>{option}</li>)}</ul>}
               </li>)}
             </ol> : <p className="admission-editor-hint">Formulir hanya meminta data diri.</p>}
           </section>
+          {draft.commitment_required && (
+            <details className="admission-review-card admission-commitment-preview">
+              <summary><ClipboardCheck size={17} aria-hidden="true" /> {draft.commitment.title}</summary>
+              <p className="admission-review-description">{draft.commitment.body}</p>
+              <p className="admission-editor-hint">Pendaftar wajib mencentang persetujuan setelah membaca komitmen.</p>
+            </details>
+          )}
           <section className="admission-review-card">
             <div className="admission-step-actions">
               <h4>Setelah formulir berhasil dikirim</h4>

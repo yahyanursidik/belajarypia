@@ -27,6 +27,7 @@ async function fixture(t) {
     "../supabase/migrations/202610310005_admission_review.sql",
     "../supabase/migrations/202610310006_atomic_admission_forms.sql",
     "../supabase/migrations/202610310007_owned_admission_status.sql",
+    "../supabase/migrations/202612070001_admission_selection_and_commitments.sql",
   ])
     await db.exec(await readFile(new URL(file, import.meta.url), "utf8"));
   await db.query(
@@ -389,4 +390,102 @@ test("signed-in registration lookup follows choice decisions and cannot inspect 
       ]),
     /akun Anda sendiri/,
   );
+});
+
+const submitConfiguredForm = (db, form, answers, acceptedCommitment = true) =>
+  db.query(
+    `select submit_program_application($1,'Pendaftar Uji','pendaftar@example.test','081299998888',
+       null,'Perempuan',null,$2,null,null,$3,$4,$5) as applicant_id`,
+    [program, JSON.stringify(answers), form.form_id, form.updated_at, acceptedCommitment],
+  );
+
+test("published custom fields validate consent, Drive URLs and checkboxes and preserve the submitted version", async (t) => {
+  const db = await fixture(t);
+  const commitment = { title: "Komitmen kelas", body: "Hadir pada jadwal belajar. Beri kabar jika berhalangan." };
+  const questions = [
+    { field_key: "motivation", label: "Motivasi mengikuti program", field_type: "textarea", is_required: true },
+    { field_key: "schedule", label: "Saya dapat mengikuti jadwal", field_type: "checkbox", is_required: true },
+    { field_key: "portfolio", label: "Portofolio", field_type: "google_drive", is_required: true, help_text: "Tempel tautan berbagi." },
+  ];
+  const answers = [
+    { field_key: "motivation", value_text: "Saya ingin berlatih setiap pekan." },
+    { field_key: "schedule", value_json: true },
+    { field_key: "portfolio", value_text: "https://drive.google.com/file/d/example-test/view" },
+  ];
+  const form = await saveForm(db, null, null, { ...payload, commitment }, questions);
+  await db.exec("set test.actor='';");
+  await assert.rejects(() => submitConfiguredForm(db, form, answers, false), /setujui komitmen/);
+  await assert.rejects(
+    () => submitConfiguredForm(db, { ...form, updated_at: "2025-01-01T00:00:00Z" }, answers),
+    /Formulir telah diperbarui/,
+  );
+  await assert.rejects(
+    () => submitConfiguredForm(db, form, [answers[0], { ...answers[1], value_json: false }, answers[2]]),
+    /Centang/,
+  );
+  await assert.rejects(
+    () => submitConfiguredForm(db, form, [answers[0], answers[1], { ...answers[2], value_text: "https://example.test/portfolio" }]),
+    /Google Drive/,
+  );
+  assert.equal((await db.query("select count(*)::int as total from applicants")).rows[0].total, 1);
+  const { rows: [saved] } = await submitConfiguredForm(db, form, answers);
+  await db.exec(`set test.actor='${actor}';`);
+  await saveForm(db, form.form_id, form.updated_at, { ...payload, commitment: { ...commitment, body: "Komitmen baru." } }, []);
+  const entry = (await db.query(
+    "select commitment_agreement from applicant_program_choices where applicant_id=$1", [saved.applicant_id],
+  )).rows[0].commitment_agreement;
+  assert.equal(entry.body, commitment.body);
+  assert.ok(entry.agreed_at);
+  const stored = (await db.query(
+    "select value_text, value_json, question_snapshot from applicant_answers where applicant_id=$1 order by (question_snapshot->>'order_no')::int",
+    [saved.applicant_id],
+  )).rows;
+  assert.equal(stored[0].question_snapshot.label, questions[0].label);
+  assert.equal(stored[1].value_json, true);
+  assert.equal(stored[2].value_text, answers[2].value_text);
+});
+
+test("a selection decision is scoped and required before enrollment, even after form settings change", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db, null, null, {
+    ...payload,
+    selection_required: true,
+    selection_instructions: "Siapkan portofolio.",
+  });
+  await db.exec("set test.actor='';");
+  const { rows: [saved] } = await submitConfiguredForm(db, form, [], false);
+  await db.exec(`set test.actor='${actor}';`);
+  const entry = (await db.query(
+    "select id,selection_required,selection_instructions from applicant_program_choices where applicant_id=$1",
+    [saved.applicant_id],
+  )).rows[0];
+  assert.equal(entry.selection_required, true);
+  assert.equal(entry.selection_instructions, "Siapkan portofolio.");
+  await saveForm(db, form.form_id, form.updated_at, { ...payload, selection_required: false });
+  const approve = (status, updated) => db.query(
+    "select admin_approve_admission_selection($1,'Portofolio sesuai',$2,$3) as result",
+    [entry.id, status, updated],
+  );
+  const enroll = (status, updated) => db.query(
+    "select admin_accept_application($1,'Diterima',$2,$3) as result", [entry.id, status, updated],
+  );
+  await assert.rejects(() => enroll("submitted", null), /Luluskan tahap seleksi/);
+  assert.equal((await db.query("select count(*)::int as total from enrollments")).rows[0].total, 0);
+  await db.exec(`set test.program='${otherProgram}';`);
+  await assert.rejects(() => approve("submitted", null), /cakupan/);
+  await db.exec(`set test.program='${program}';`);
+  const first = (await approve("submitted", null)).rows[0].result;
+  assert.ok(first.selection_approved_at);
+  const publicStatus = (await db.query("select * from check_applicant_status('pendaftar@example.test','081299998888')")).rows[0];
+  assert.equal(publicStatus.status, "under_review");
+  assert.ok(publicStatus.selection_approved_at);
+  const revision = (await db.query(
+    "select admin_review_application($1,'revision_requested','Perbaiki portofolio','under_review',$2) as result",
+    [entry.id, first.review_updated_at],
+  )).rows[0].result;
+  await assert.rejects(() => enroll("revision_requested", revision.review_updated_at), /Luluskan tahap seleksi/);
+  const second = (await approve("revision_requested", revision.review_updated_at)).rows[0].result;
+  const accepted = (await enroll("under_review", second.review_updated_at)).rows[0].result;
+  assert.equal(accepted.status, "accepted");
+  assert.ok(accepted.enrollment_id);
 });

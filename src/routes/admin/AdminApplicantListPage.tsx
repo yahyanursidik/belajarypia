@@ -12,8 +12,8 @@ import { Input } from "../../components/ui/input";
 import { applicantStatusLabels, normalizeGroupSettings } from "../../lib/admission";
 import { loadAdmissionWorkspace } from "../../lib/admissionData";
 import {
-  admissionCsvRows, admissionDateRange, admissionGroupBuckets, admissionPage, admissionStatusTone, admissionWindowLabels,
-  applicationStatus, filterApplications, latestProgramForms, programAdmissionPublication,
+  admissionCsvRows, admissionDateRange, admissionGroupBuckets, admissionPage, admissionSelectionFilters, admissionStatusTone, admissionWindowLabels,
+  applicationSelectionStage, applicationStatus, filterApplications, latestProgramForms, programAdmissionPublication,
   summarizeApplications, type ApplicationRow,
 } from "../../lib/admissionWorkspace";
 import { formatWibDateTime, wibDateKey } from "../../lib/dateRange";
@@ -71,6 +71,7 @@ function AdmissionTable({ rows, detailPath, fromQueue = false }: {
         <tbody role="rowgroup">
           {rows.map((row) => {
             const status = applicationStatus(row);
+            const selection = applicationSelectionStage(row);
             const programName = row.programs?.name ?? "Program tidak tersedia";
             const action = status === "accepted" || status === "rejected" ? "Lihat hasil" : "Tinjau";
             return (
@@ -87,6 +88,7 @@ function AdmissionTable({ rows, detailPath, fromQueue = false }: {
                   <span className={`admission-badge admission-tone-${admissionStatusTone[status]}`}>
                     {applicantStatusLabels[status]}
                   </span>
+                  {selection && <small>{selection === "approved" ? "Lolos seleksi" : "Menunggu seleksi"}</small>}
                 </td>
                 <td role="cell" className="admission-table-date">
                   <time dateTime={row.created_at}>{formatWibDateTime(row.created_at)}</time>
@@ -146,6 +148,7 @@ export function AdminApplicantListPage() {
   const program = params.get("program") || "all";
   const rawStatus = params.get("status") || "all";
   const status = rawStatus === "pending" || Object.hasOwn(applicantStatusLabels, rawStatus)
+    || Object.hasOwn(admissionSelectionFilters, rawStatus)
     ? rawStatus : "all";
   const query = params.get("q") ?? "";
   const startDate = params.get("from") ?? "";
@@ -247,6 +250,8 @@ export function AdminApplicantListPage() {
         <p>{state === "direct" ? "Pendaftaran langsung melalui katalog" : form?.title ?? latest?.title ?? "Siapkan formulir program"}</p>
         {form && (
           <dl className="admission-form-facts">
+            {form.selection_required && <div><dt>Penerimaan</dt><dd>Persetujuan seleksi wajib</dd></div>}
+            {form.commitment && <div><dt>Komitmen</dt><dd>Persetujuan saat mengisi formulir</dd></div>}
             <div>
               <dt>Periode (WIB)</dt>
               <dd>{form.registration_open_at ? formatWibDateTime(form.registration_open_at) : "Tanpa batas awal"}
@@ -437,6 +442,9 @@ export function AdminApplicantListPage() {
                 <option value="all">Semua status</option>
                 <option value="pending">Dalam proses</option>
                 {Object.entries(applicantStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                <optgroup label="Tahap seleksi">
+                  {Object.entries(admissionSelectionFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </optgroup>
               </select>
             </label>
             <Button className="admission-filter-toggle" variant="outline" aria-expanded={showAdvancedFilters}

@@ -9,7 +9,7 @@ export type ApplicantStatus =
   | "rejected";
 
 export type RegistrationFieldType =
-  "text" | "textarea" | "email" | "phone" | "select" | "file";
+  "text" | "textarea" | "email" | "phone" | "select" | "file" | "checkbox" | "google_drive";
 
 export type RegistrationWindowState =
   "draft" | "upcoming" | "open" | "closed" | "archived";
@@ -28,6 +28,16 @@ export type GroupSettings = {
   general_groups: GroupLinkSetting[];
 };
 
+export type AdmissionCommitment = {
+  title: string;
+  body: string;
+};
+
+export type AdmissionCommitmentAgreement = AdmissionCommitment & {
+  agreed_at: string;
+  form_updated_at: string;
+};
+
 export type RegistrationForm = {
   id: string;
   program_id: string | null;
@@ -37,6 +47,10 @@ export type RegistrationForm = {
   registration_open_at?: string | null;
   registration_close_at?: string | null;
   group_settings?: GroupSettings | null;
+  updated_at?: string;
+  selection_required?: boolean;
+  selection_instructions?: string | null;
+  commitment?: AdmissionCommitment | null;
 };
 
 export type RegistrationFormField = {
@@ -48,6 +62,7 @@ export type RegistrationFormField = {
   is_required: boolean;
   options_json: string[] | null;
   order_no: number;
+  help_text?: string | null;
 };
 
 export type Applicant = {
@@ -70,6 +85,7 @@ export type ApplicantAnswer = {
   form_field_key: string;
   value_text: string | null;
   value_json: unknown;
+  question_snapshot?: Pick<RegistrationFormField, "label" | "field_type" | "order_no"> | null;
 };
 
 export type ApplicantProgramChoice = {
@@ -90,6 +106,32 @@ export const applicantStatusLabels: Record<ApplicantStatus, string> = {
   accepted: "Diterima",
   rejected: "Ditolak",
 };
+
+export function admissionSelectionStage(
+  status: ApplicantStatus,
+  required?: boolean,
+  approvedAt?: string | null,
+) {
+  if (!required || status === "draft" || status === "rejected") return null;
+  return approvedAt ? "approved" : "pending";
+}
+
+export function googleDriveShareLink(value: string) {
+  const url = value.trim();
+  if (url.length > 2048 || !/^https:\/\/(drive|docs)\.google\.com\/[^\s\\]+$/i.test(url)) return null;
+  try {
+    const normalized = new URL(url).href;
+    return normalized.length <= 2048 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+export function admissionCommitmentPath(formPath: string, form: Pick<RegistrationForm, "id" | "updated_at">) {
+  const query = new URLSearchParams({ form: form.id });
+  if (form.updated_at) query.set("v", form.updated_at);
+  return `${formPath.replace(/\/$/, "")}/komitmen?${query}`;
+}
 
 export const defaultRegistrationFields: Omit<
   RegistrationFormField,

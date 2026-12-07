@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Link, useLocation, useParams, useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useOutlet, useParams, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   Upload,
@@ -11,6 +11,7 @@ import {
   Loader2,
   FileText,
   Check,
+  ClipboardCheck,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import {
@@ -21,15 +22,17 @@ import {
 } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import {
+  admissionCommitmentPath,
   applicantStatusLabels,
   getRegistrationWindowState,
+  googleDriveShareLink,
   isRegistrationOpen,
   normalizeGroupSettings,
-  selectRegistrationForm,
   type ApplicantStatus,
   type RegistrationForm,
   type RegistrationFormField,
 } from "../../lib/admission";
+import { loadPublicProgramAdmission } from "../../lib/admissionData";
 import { formatWibDateTime, wibDateKey } from "../../lib/dateRange";
 import { validHttpLink } from "../../lib/admissionWorkspace";
 import type { Program } from "../../lib/organization";
@@ -145,6 +148,8 @@ function FormSkeleton() {
 export function AdmissionPortalPage() {
   const { programId } = useParams();
   const location = useLocation();
+  const commitmentPage = useOutlet();
+  const readingCommitment = !!commitmentPage;
   const navigate = useNavigate();
   const { session } = useAuthSession();
   const userId = session?.user?.id;
@@ -156,6 +161,10 @@ export function AdmissionPortalPage() {
   const [program, setProgram] = useState<Program | null>(null);
   const [formConfig, setFormConfig] = useState<RegistrationForm | null>(null);
   const [fields, setFields] = useState<RegistrationFormField[]>([]);
+  const [commitmentAccepted, setCommitmentAccepted] = useState(false);
+  const [invalidDriveKey, setInvalidDriveKey] = useState<string | null>(null);
+  const commitmentInput = useRef<HTMLInputElement>(null);
+  const openedCommitment = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [reload, setReload] = useState(0);
@@ -183,7 +192,16 @@ export function AdmissionPortalPage() {
   const [standardData, setStandardData] = useState(emptyStandardData);
 
   // Custom fields answers
-  const [customAnswers, setCustomAnswers] = useState<Record<string, any>>({});
+  const [customAnswers, setCustomAnswers] = useState<Record<string, string | File | boolean>>({});
+
+  useEffect(() => {
+    if (readingCommitment) {
+      openedCommitment.current = true;
+    } else if (openedCommitment.current && !isLoading) {
+      commitmentInput.current?.focus();
+      openedCommitment.current = false;
+    }
+  }, [readingCommitment, isLoading]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -202,18 +220,11 @@ export function AdmissionPortalPage() {
       setFileErrors({});
       setDragActive({});
       setCustomAnswers({});
+      setCommitmentAccepted(false);
+      setInvalidDriveKey(null);
       try {
-        const [programResult, formResult] = await Promise.all([
-          supabase.from("programs").select("*").eq("id", programId).abortSignal(signal).maybeSingle(),
-          supabase.from("registration_forms").select("*").eq("status", "active")
-            .or(`program_id.eq.${programId},program_id.is.null`).abortSignal(signal),
-        ]);
+        const { program: nextProgram, form: nextForm } = await loadPublicProgramAdmission(programId, signal);
         if (signal.aborted) return;
-        if (programResult.error || formResult.error) throw new Error("Formulir pendaftaran belum dapat dimuat.");
-        const nextProgram = programResult.data;
-        const nextForm = programId && nextProgram?.status === "active"
-          ? selectRegistrationForm(formResult.data ?? [], programId)
-          : null;
         setProgram(nextProgram);
         setFormConfig(nextForm);
         setFields([]);
@@ -357,6 +368,22 @@ export function AdmissionPortalPage() {
       return;
     }
 
+    if (formConfig.commitment && !commitmentAccepted) {
+      setErrorMsg("Baca dan setujui komitmen program sebelum mengirim.");
+      return;
+    }
+    const invalidDriveField = fields.find((field) => {
+      if (field.field_type !== "google_drive") return false;
+      const answer = customAnswers[field.field_key];
+      return typeof answer === "string" && !!answer.trim() && !googleDriveShareLink(answer);
+    });
+    if (invalidDriveField) {
+      setErrorMsg(null);
+      setInvalidDriveKey(invalidDriveField.field_key);
+      document.getElementById(`application-field-${invalidDriveField.id}`)?.focus();
+      return;
+    }
+
     // Final file checks
     if (Object.keys(fileErrors).length > 0) {
       setErrorMsg(
@@ -403,15 +430,14 @@ export function AdmissionPortalPage() {
       }
 
       const answersToSubmit = fields.map((f) => {
-        let val = customAnswers[f.field_key];
-        if (f.field_type === "file") {
-          val = uploadedPaths[f.field_key] || "";
-        }
+        const answer = customAnswers[f.field_key];
+        let text = typeof answer === "string" ? answer : null;
+        if (f.field_type === "google_drive" && text) text = googleDriveShareLink(text);
+        if (f.field_type === "file") text = uploadedPaths[f.field_key] ?? null;
         return {
           form_field_key: f.field_key,
-          value_text: typeof val === "string" ? val : null,
-          value_json:
-            typeof val === "object" && f.field_type !== "file" ? val : null,
+          value_text: text,
+          value_json: f.field_type === "checkbox" ? answer === true : null,
         };
       });
 
@@ -426,6 +452,11 @@ export function AdmissionPortalPage() {
             p_gender: standardData.gender || null,
             p_birth_date: standardData.birth_date || null,
             p_answers: answersToSubmit,
+            ...(typeof formConfig.selection_required === "boolean" && formConfig.updated_at ? {
+              p_form_id: formConfig.id,
+              p_form_updated_at: formConfig.updated_at,
+              p_commitment_accepted: commitmentAccepted,
+            } : {}),
           },
         });
 
@@ -473,6 +504,7 @@ export function AdmissionPortalPage() {
     }
   };
 
+  if (commitmentPage) return commitmentPage;
   if (isLoading) return <FormSkeleton />;
 
   if (loadError) return (
@@ -554,7 +586,9 @@ export function AdmissionPortalPage() {
             <p className="text-slate-600 mb-8 leading-relaxed">
               Terima kasih, <strong>{standardData.full_name}</strong>.
               Pendaftaran Anda untuk program <strong>{program.name}</strong>{" "}
-              telah kami terima dan akan segera ditinjau oleh tim admin.
+              sudah tercatat. {formConfig.selection_required
+                ? "Pengelola akan meninjau hasil seleksi sebelum menetapkan penerimaan. Pantau perkembangannya melalui Cek Status."
+                : "Tim admin akan meninjau pengajuan Anda."}
             </p>
 
             {/* Group Invitation Link Section */}
@@ -739,6 +773,17 @@ export function AdmissionPortalPage() {
                     <AlertCircle className="h-5 w-5 shrink-0" />
                     <p>{errorMsg}</p>
                   </div>
+                )}
+
+                {formConfig.selection_required && (
+                  <section className="admission-selection-panel" aria-label="Tahap seleksi">
+                    <ClipboardCheck size={21} aria-hidden="true" />
+                    <div>
+                      <h2>Program ini memiliki tahap seleksi</h2>
+                      <p>Kirim formulir dan pantau keputusan seleksi melalui Cek Status Pendaftaran.</p>
+                      {formConfig.selection_instructions && <p className="admission-commitment-copy">{formConfig.selection_instructions}</p>}
+                    </div>
+                  </section>
                 )}
 
                 {/* Data Diri Standar */}
@@ -966,26 +1011,46 @@ export function AdmissionPortalPage() {
                       Informasi Tambahan
                     </h3>
                     <div className="space-y-5">
-                      {fields.map((field) => (
-                        <div
-                          key={field.id}
-                          className="animate-in fade-in duration-300"
-                        >
-                          <label htmlFor={`application-field-${field.id}`} className="block text-sm font-semibold text-slate-700 mb-1.5">
-                            {field.label}{" "}
-                            {field.is_required && (
-                              <span className="text-rose-500">*</span>
-                            )}
+                      {fields.map((field) => {
+                        const value = customAnswers[field.field_key];
+                        const textAnswer = typeof value === "string" ? value : "";
+                        const inputId = `application-field-${field.id}`;
+                        const help = field.help_text || (field.field_type === "google_drive"
+                          ? "Gunakan tautan berbagi Google Drive atau Google Docs. Pastikan pengelola memiliki akses baca."
+                          : "");
+                        const invalidDrive = invalidDriveKey === field.field_key;
+                        const describedBy = [help && `${inputId}-help`, (invalidDrive || fileErrors[field.field_key]) && `${inputId}-error`]
+                          .filter(Boolean).join(" ") || undefined;
+                        const label = <>
+                          {field.label}{" "}
+                          {field.is_required && <span className="text-rose-600" aria-hidden="true">*</span>}
+                        </>;
+                        return (
+                        <div key={field.id} className="admission-public-question">
+                          {field.field_type === "checkbox" ? (
+                            <label className="admission-form-toggle">
+                              <input id={inputId} type="checkbox" required={field.is_required} aria-describedby={describedBy}
+                                checked={value === true} onChange={(event) =>
+                                  setCustomAnswers((current) => ({ ...current, [field.field_key]: event.target.checked }))} />
+                              <span><strong>{label}</strong></span>
+                            </label>
+                          ) : (
+                          <label htmlFor={inputId} className="block text-sm font-semibold text-slate-700">
+                            {label}
                           </label>
+                          )}
+                          {help && <p id={`${inputId}-help`} className="admission-editor-hint">{help}</p>}
 
-                          {["text", "email", "phone"].includes(
+                          {["text", "email", "phone", "google_drive"].includes(
                             field.field_type,
                           ) && (
                             <Input
-                              id={`application-field-${field.id}`}
+                              id={inputId}
                               required={field.is_required}
+                              aria-describedby={describedBy}
+                              aria-invalid={invalidDrive || undefined}
                               type={
-                                field.field_type === "email"
+                                field.field_type === "google_drive" ? "url" : field.field_type === "email"
                                   ? "email"
                                   : field.field_type === "phone"
                                     ? "tel"
@@ -994,22 +1059,27 @@ export function AdmissionPortalPage() {
                               inputMode={
                                 field.field_type === "phone" ? "tel" : undefined
                               }
-                              value={customAnswers[field.field_key] || ""}
-                              onChange={(e) =>
-                                setCustomAnswers({
-                                  ...customAnswers,
-                                  [field.field_key]: e.target.value,
-                                })
-                              }
+                              placeholder={field.field_type === "google_drive" ? "https://drive.google.com/…" : undefined}
+                              maxLength={field.field_type === "google_drive" ? 2048 : undefined}
+                              className="min-h-11 text-base sm:text-sm"
+                              value={textAnswer}
+                              onChange={(event) => {
+                                setCustomAnswers({ ...customAnswers, [field.field_key]: event.target.value });
+                                if (invalidDrive) setInvalidDriveKey(null);
+                              }}
                             />
+                          )}
+                          {invalidDrive && (
+                            <p id={`${inputId}-error`} role="alert" className="program-error">Gunakan tautan HTTPS dari Google Drive atau Google Docs.</p>
                           )}
 
                           {field.field_type === "textarea" && (
                             <textarea
-                              id={`application-field-${field.id}`}
+                              id={inputId}
                               required={field.is_required}
+                              aria-describedby={describedBy}
                               className="field-control min-h-[100px] text-base sm:text-sm"
-                              value={customAnswers[field.field_key] || ""}
+                              value={textAnswer}
                               onChange={(e) =>
                                 setCustomAnswers({
                                   ...customAnswers,
@@ -1021,10 +1091,11 @@ export function AdmissionPortalPage() {
 
                           {field.field_type === "select" && (
                             <select
-                              id={`application-field-${field.id}`}
+                              id={inputId}
                               required={field.is_required}
+                              aria-describedby={describedBy}
                               className="field-control min-h-11 text-base sm:text-sm"
-                              value={customAnswers[field.field_key] || ""}
+                              value={textAnswer}
                               onChange={(e) =>
                                 setCustomAnswers({
                                   ...customAnswers,
@@ -1062,7 +1133,7 @@ export function AdmissionPortalPage() {
                                 onDrop={(e) => handleDrop(e, field.field_key)}
                               >
                                 <input
-                                  id={`application-field-${field.id}`}
+                                  id={inputId}
                                   type="file"
                                   accept={allowedAdmissionAccept}
                                   required={
@@ -1071,7 +1142,7 @@ export function AdmissionPortalPage() {
                                   }
                                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                                   aria-invalid={!!fileErrors[field.field_key]}
-                                  aria-describedby={fileErrors[field.field_key] ? `application-field-error-${field.id}` : undefined}
+                                  aria-describedby={describedBy}
                                   onChange={(e) =>
                                     handleFileChange(e, field.field_key)
                                   }
@@ -1083,11 +1154,7 @@ export function AdmissionPortalPage() {
                                         <CheckCircle2 className="h-6 w-6" />
                                       </div>
                                       <span className="text-sm font-semibold text-slate-800 break-all max-w-[280px]">
-                                        {customAnswers[
-                                          field.field_key
-                                        ] instanceof File
-                                          ? customAnswers[field.field_key].name
-                                          : "File terunggah"}
+                                        {value instanceof File ? value.name : "File terunggah"}
                                       </span>
                                       <span className="text-xs text-slate-400">
                                         Klik / seret file untuk mengganti
@@ -1135,9 +1202,26 @@ export function AdmissionPortalPage() {
                             </div>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
+                )}
+
+                {formConfig.commitment && (
+                  <fieldset className="admission-editor-fieldset admission-commitment-editor">
+                    <legend>Persetujuan komitmen</legend>
+                    <Button asChild variant="outline" className="admission-commitment-link">
+                      <Link to={admissionCommitmentPath(location.pathname, formConfig)}>
+                        <BookOpen size={16} aria-hidden="true" /> Baca {formConfig.commitment.title}
+                      </Link>
+                    </Button>
+                    <label className="admission-form-toggle">
+                      <input ref={commitmentInput} type="checkbox" checked={commitmentAccepted} required
+                        onChange={(event) => setCommitmentAccepted(event.target.checked)} />
+                      <span><strong>Saya sudah membaca dan menyetujui komitmen program.</strong></span>
+                    </label>
+                  </fieldset>
                 )}
 
                 <div className="pt-6 border-t">
@@ -1157,10 +1241,10 @@ export function AdmissionPortalPage() {
                       </span>
                     )}
                   </Button>
-                  <p className="text-center text-xs text-slate-400 mt-4 leading-normal">
+                  {!formConfig.commitment && <p className="text-center text-xs text-slate-400 mt-4 leading-normal">
                     Dengan mengirimkan pendaftaran, Anda menyetujui seluruh
                     ketentuan program ini.
-                  </p>
+                  </p>}
                 </div>
               </form>
             </CardContent>

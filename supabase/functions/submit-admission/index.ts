@@ -16,17 +16,24 @@ type AdmissionSubmission = {
   p_gender?: string | null;
   p_birth_date?: string | null;
   p_answers?: AdmissionAnswer[];
+  p_form_id?: string;
+  p_form_updated_at?: string;
+  p_commitment_accepted?: boolean;
 };
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
+  }
+
+  if (request.method === "GET") {
+    return json({ configured_forms: true });
   }
 
   if (request.method !== "POST") {
@@ -42,6 +49,14 @@ Deno.serve(async (request) => {
     const answers = body.p_answers ?? [];
     if (!Array.isArray(answers)) {
       return json({ error: "Jawaban formulir tidak valid." }, 400);
+    }
+    const hasVersion = body.p_form_id !== undefined || body.p_form_updated_at !== undefined || body.p_commitment_accepted !== undefined;
+    if (hasVersion && (
+      typeof body.p_form_id !== "string" || !body.p_form_id ||
+      typeof body.p_form_updated_at !== "string" || !body.p_form_updated_at ||
+      typeof body.p_commitment_accepted !== "boolean"
+    )) {
+      return json({ error: "Buka ulang formulir untuk mengirim versi pendaftaran terbaru." }, 400);
     }
 
     const supabaseUrl = requiredEnv("SUPABASE_URL");
@@ -75,6 +90,11 @@ Deno.serve(async (request) => {
         })),
         p_submitter_id: user?.id ?? null,
         p_submitter_email: user?.email ?? null,
+        ...(hasVersion ? {
+          p_form_id: body.p_form_id,
+          p_form_updated_at: body.p_form_updated_at,
+          p_commitment_accepted: body.p_commitment_accepted,
+        } : {}),
       },
     );
 
