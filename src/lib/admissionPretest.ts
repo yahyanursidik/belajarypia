@@ -1,5 +1,6 @@
 export type PretestPurpose = "selection" | "diagnostic";
 export type PretestStatus = "pending" | "in_progress" | "passed" | "below_minimum" | "completed";
+export type PretestResultMode = "score" | "report" | "hidden";
 export type PretestAnswerMap = Record<string, number>;
 
 export type CandidateQuestion = {
@@ -18,6 +19,8 @@ export type PretestConfig = {
 export type PretestVersion = PretestConfig & { id: string; published_at: string; retired_at: string | null };
 export type PublicPretest = Pick<PretestConfig, "title" | "purpose" | "passing_score"> & { question_count: number };
 export type PretestSummary = { purpose: PretestPurpose; status: PretestStatus; score: number | null };
+export type PretestTopicResult = { label: string; earned: number; total: number };
+export type PretestCandidateReport = { correct_count: number; topics: PretestTopicResult[] };
 export type CandidatePretest = PublicPretest & PretestSummary & {
   choice_id: string;
   program_name: string;
@@ -27,6 +30,9 @@ export type CandidatePretest = PublicPretest & PretestSummary & {
   can_work: boolean;
   attempt_no: number;
   updated_at: string;
+  submitted?: boolean;
+  result_mode?: PretestResultMode;
+  report?: PretestCandidateReport | null;
 };
 export type PretestAttempt = Pick<PretestSummary, "status" | "score"> & {
   attempt_no: number;
@@ -71,8 +77,12 @@ export function pretestBlocksAdmission(pretest: PretestSummary | null | undefine
   return pretest?.purpose === "selection" && pretest.status !== "passed";
 }
 
+export function pretestWasSubmitted(attempt: Pick<CandidatePretest, "submitted" | "score">) {
+  return attempt.submitted ?? (attempt.score !== null);
+}
+
 export function pretestTopicResults(questions: PretestQuestion[], answers: PretestAnswerMap) {
-  const topics = new Map<string, { label: string; earned: number; total: number }>();
+  const topics = new Map<string, PretestTopicResult>();
   questions.forEach((question, index) => {
     const label = question.topic.trim() || "Umum";
     const key = label.toLocaleLowerCase("id-ID");

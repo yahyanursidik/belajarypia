@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Papa from "papaparse";
 import { admissionCommitmentPath, googleDriveShareLink } from "../src/lib/admission.ts";
-import { pretestBlocksAdmission, pretestTopicResults } from "../src/lib/admissionPretest.ts";
+import { pretestBlocksAdmission, pretestTopicResults, pretestWasSubmitted } from "../src/lib/admissionPretest.ts";
 import {
   admissionCsvRows,
   admissionDateRange,
@@ -40,6 +40,12 @@ const application = (id, applicant_id, program_id, review_status) => ({
     status: "accepted",
   },
   programs: program,
+});
+
+test("candidate result distinguishes completed hidden scores from unsubmitted attempts", () => {
+  assert.equal(pretestWasSubmitted({ score: null, submitted: true }), true);
+  assert.equal(pretestWasSubmitted({ score: 0 }), true);
+  assert.equal(pretestWasSubmitted({ score: null, submitted: false }), false);
 });
 
 test("pre-test queue keeps zero scores and combines weighted results within the same topic", () => {

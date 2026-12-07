@@ -261,7 +261,7 @@ export function AdmissionStatusPage() {
                                     <p>{app.pretest_progress === "submitted" ? "Jawaban sudah dikirim" : "Jawaban belum dikirim"}</p>
                                   </div>
                                   <Button size="sm" variant="outline" asChild>
-                                    <Link to={pretestPath(app.program_id, app.choice_id)}>{app.pretest_progress === "submitted" ? "Lihat hasil pre-test" : "Buka pre-test"}</Link>
+                                    <Link to={pretestPath(app.program_id, app.choice_id)}>{app.pretest_progress === "submitted" ? "Buka ringkasan pre-test" : "Buka pre-test"}</Link>
                                   </Button>
                                 </div>
                               )}

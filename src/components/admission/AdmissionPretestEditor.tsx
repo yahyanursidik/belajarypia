@@ -11,6 +11,7 @@ import { QuestionImportDialog } from "../programs/QuestionImportDialog";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { AdmissionPretestResultSettings } from "./AdmissionPretestResultSettings";
 import { PretestQuestion } from "./PretestQuestion";
 
 const emptyConfig: PretestConfig = { title: "", instructions: "", purpose: "diagnostic", passing_score: null, questions: [] };
@@ -201,6 +202,7 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
         <p>Versi tersimpan berubah sejak draf ini dibuat.</p>
         <Button variant="outline" onClick={() => { setDraft(version ?? emptyConfig); setEditor("ready"); }}>Gunakan versi tersimpan</Button>
       </div>}
+      <AdmissionPretestResultSettings programId={programId} />
       <div className="pretest-editor-settings">
         <label className="pretest-field pretest-wide">Judul pre-test
           <Input value={draft.title} maxLength={120} onChange={(event) => change({ title: event.target.value })} />

@@ -30,6 +30,7 @@ async function fixture(t) {
     "../supabase/migrations/202610310007_owned_admission_status.sql",
     "../supabase/migrations/202612070001_admission_selection_and_commitments.sql",
     "../supabase/migrations/202612070002_admission_pretests.sql",
+    "../supabase/migrations/202612070003_admission_pretest_results.sql",
   ])
     await db.exec(await readFile(new URL(file, import.meta.url), "utf8"));
   await db.query(
@@ -522,6 +523,9 @@ const candidatePretest = async (db, choice, key = null, action = "view", answers
 const managePretest = async (db, choice, action = "view", expectedAt = null, reason = null, hash = null) => (
   await db.query("select admin_manage_admission_pretest_attempt($1,$2,$3,$4,$5) as result", [choice, action, expectedAt, reason, hash])
 ).rows[0].result;
+const resultSettings = async (db, mode = null, expectedAt = null, target = program) => (
+  await db.query("select admin_pretest_result_settings($1,$2,$3) as result", [target, mode, expectedAt])
+).rows[0].result;
 
 test("published pre-test validates questions, preserves earlier versions, and requires review-based registration", async (t) => {
   const db = await fixture(t);
@@ -589,6 +593,79 @@ test("guest receipt scopes private pre-test work and the server grades exactly o
   assert.equal(status.access_hash, undefined);
   await db.exec("reset role;");
   assert.equal((await db.query("select count(*)::int as total from admission_pretest_attempts")).rows[0].total, 1);
+});
+
+test("pre-test report is available for prior submissions and exposes only weighted topic totals", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db);
+  await publishPretest(db, {
+    ...pretestConfig,
+    questions: [pretestConfig.questions[0], { ...pretestConfig.questions[1], topic: " dasar " },
+      { ...pretestConfig.questions[0], topic: "", points: 2 }],
+  });
+  await setActor(db, "", "");
+  const { pretest_choice_id: entry } = await submitWithPretest(db, form, "report@example.test", guestKey);
+  const draft = await candidatePretest(db, entry, guestKey);
+  const initial = await candidatePretest(db, entry, guestKey, "submit", { 0: 0, 1: 0, 2: 0 }, draft.updated_at);
+  assert.equal(initial.score, 83.33);
+  assert.equal(initial.result_mode, "score");
+  assert.equal(initial.submitted, true);
+  assert.equal(initial.report, null);
+
+  await setActor(db);
+  await resultSettings(db, "report");
+  await setActor(db, "", "");
+  await db.exec("set role anon");
+  assert.equal(await candidatePretest(db, entry, "b".repeat(64)), null);
+  const result = await candidatePretest(db, entry, guestKey);
+  assert.equal(result.score, initial.score);
+  assert.equal(result.status, initial.status);
+  assert.equal(result.answers, null);
+  assert.equal(result.questions, null);
+  assert.deepEqual(result.report, { correct_count: 2, topics: [
+    { label: "Dasar", earned: 3, total: 4 }, { label: "Umum", earned: 2, total: 2 },
+  ] });
+});
+
+test("pre-test result settings respect role and revision and keep hidden results private on submission", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db);
+  await publishPretest(db);
+  await db.exec("set role authenticated");
+  assert.deepEqual(await resultSettings(db), { mode: "score", updated_at: null });
+  await assert.rejects(() => resultSettings(db, "all"), /Pilih tampilan hasil/);
+  await assert.rejects(() => resultSettings(db, "report", null, otherProgram), /tidak memiliki akses/);
+  await assert.rejects(() => db.query("select * from admission_pretest_result_settings"), /permission denied/);
+  const enabled = await resultSettings(db, "report");
+  assert.ok(enabled.updated_at);
+  assert.deepEqual(await resultSettings(db, "report"), enabled);
+  await assert.rejects(() => resultSettings(db, "hidden"), /sudah berubah/);
+  await setActor(db, account, "participant");
+  await assert.rejects(() => resultSettings(db, "hidden", enabled.updated_at), /tidak memiliki akses/);
+  await setActor(db);
+  await resultSettings(db, "hidden", enabled.updated_at);
+  await db.exec("reset role");
+  await setActor(db, "", "");
+  const { pretest_choice_id: entry } = await submitWithPretest(db, form, "hidden@example.test", guestKey);
+  await db.exec("set role anon");
+  await assert.rejects(() => resultSettings(db), /permission denied/);
+  const ready = await candidatePretest(db, entry, guestKey);
+  assert.equal(ready.submitted, false);
+  assert.equal(ready.report, null);
+  const submitted = await candidatePretest(db, entry, guestKey, "submit", { 0: 1, 1: 0 }, ready.updated_at);
+  assert.equal(submitted.submitted, true);
+  assert.equal(submitted.status, "completed");
+  assert.equal(submitted.result_mode, "hidden");
+  assert.equal(submitted.score, null);
+  assert.equal(submitted.report, null);
+  assert.equal((await candidatePretest(db, entry, guestKey)).score, null);
+  await db.exec("reset role");
+  await setActor(db);
+  const adminResult = await managePretest(db, entry);
+  assert.equal(adminResult.score, 0);
+  assert.equal(adminResult.status, "below_minimum");
+  await assert.rejects(() => db.query("select admin_accept_application($1,null,'submitted',null)", [entry]), /memenuhi nilai minimum/);
+  assert.equal((await db.query("select count(*)::int as total from audit_logs where action='admission.pretest.result_settings'")).rows[0].total, 2);
 });
 
 test("below-minimum pre-test blocks selection and enrollment, and audited retries keep attempt history", async (t) => {
