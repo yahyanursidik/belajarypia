@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, ClipboardList } from "lucide-react";
+import { ArrowLeft, ClipboardList } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAuthSession } from "../../app/providers/authSessionContext";
+import { PretestCandidateResult } from "../../components/admission/PretestCandidateResult";
 import { PretestQuestion } from "../../components/admission/PretestQuestion";
 import { PretestReceiptLink } from "../../components/admission/PretestReceiptLink";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
 import {
-  getPretestReceipt, pretestKeyPattern, pretestPath, pretestPurposeLabels, pretestScore, pretestStatusLabels,
-  pretestStatusTones, savePretestReceipt, type CandidatePretest, type PretestAnswerMap,
+  getPretestReceipt, pretestKeyPattern, pretestPath, pretestPurposeLabels, pretestWasSubmitted,
+  savePretestReceipt, type CandidatePretest, type PretestAnswerMap,
 } from "../../lib/admissionPretest";
 import { admissionMutationError } from "../../lib/admissionWorkspace";
 import { supabase } from "../../lib/supabase";
@@ -147,8 +148,9 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
       if (error) throw error;
       if (!data) throw new Error("Tautan akses sudah berubah. Buka tautan terbaru atau hubungi panitia.");
       const candidate = data as CandidatePretest;
+      if (action === "submit" && !pretestWasSubmitted(candidate)) throw new Error("Pengiriman belum terkonfirmasi. Muat ulang untuk memeriksa status jawaban.");
       setAttempt(candidate);
-      if (action === "submit" && candidate.score !== null) {
+      if (action === "submit") {
         try { sessionStorage.removeItem(draftKey(attempt)); } catch { /* The submitted result is stored on the server. */ }
         setAnswers({});
         requestAnimationFrame(() => resultHeading.current?.focus());
@@ -189,27 +191,7 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
         <p>{pretestPurposeLabels[attempt.purpose]} · {attempt.question_count} soal pilihan ganda</p>
       </header>
       {!attempt.can_work ? (
-        <section className="pretest-sheet" aria-labelledby="pretest-result-heading">
-          {attempt.score !== null ? <>
-            <div className="pretest-heading">
-              <h2 ref={resultHeading} tabIndex={-1} id="pretest-result-heading"><CheckCircle2 size={22} aria-hidden="true" /> Pre-test terkirim</h2>
-              <span className={`admission-badge admission-tone-${pretestStatusTones[attempt.status]}`}>{pretestStatusLabels[attempt.status]}</span>
-            </div>
-            <dl className="pretest-facts">
-              <div><dt>Nilai Anda</dt><dd>{pretestScore(attempt.score)}</dd></div>
-              {attempt.passing_score !== null && <div><dt>Nilai minimum</dt><dd>{pretestScore(attempt.passing_score)}</dd></div>}
-            </dl>
-            <p>{attempt.status === "below_minimum" ? "Nilai Anda belum memenuhi syarat pre-test. Hubungi panitia jika membutuhkan penjelasan atau kesempatan ulang."
-              : "Panitia dapat melihat hasil Anda. Pantau keputusan pendaftaran di Cek Status."}</p>
-          </> : <>
-            <h2 id="pretest-result-heading">Pengerjaan sudah ditutup</h2>
-            <p>Lihat status pengajuan Anda untuk mengetahui keputusan pendaftaran.</p>
-          </>}
-          <div className="pretest-actions">
-            <Button asChild><Link to="/cek-status">Cek status pendaftaran</Link></Button>
-            {receipt && <PretestReceiptLink path={receipt} />}
-          </div>
-        </section>
+        <PretestCandidateResult attempt={attempt} receipt={receipt} headingRef={resultHeading} />
       ) : !started ? (
         <section className="pretest-sheet" aria-labelledby="pretest-instructions">
           <h2 id="pretest-instructions">Sebelum mengerjakan</h2>
