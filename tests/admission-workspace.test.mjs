@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Papa from "papaparse";
 import { admissionCommitmentPath, googleDriveShareLink } from "../src/lib/admission.ts";
-import { pretestBlocksAdmission, pretestTopicResults, pretestWasSubmitted } from "../src/lib/admissionPretest.ts";
+import { pretestBlocksAdmission, pretestQuestionRange, pretestTopicResults, pretestWasSubmitted } from "../src/lib/admissionPretest.ts";
 import {
   admissionCsvRows,
   admissionDateRange,
@@ -46,6 +46,13 @@ test("candidate result distinguishes completed hidden scores from unsubmitted at
   assert.equal(pretestWasSubmitted({ score: null, submitted: true }), true);
   assert.equal(pretestWasSubmitted({ score: 0 }), true);
   assert.equal(pretestWasSubmitted({ score: null, submitted: false }), false);
+});
+
+test("pre-test navigation can reach the last question in large and shortened lists", () => {
+  assert.deepEqual(pretestQuestionRange(80, 79), { start: 60, end: 80 });
+  assert.deepEqual(pretestQuestionRange(200, 199), { start: 180, end: 200 });
+  assert.deepEqual(pretestQuestionRange(179, 199), { start: 160, end: 179 });
+  assert.deepEqual(pretestQuestionRange(0, 0), { start: 0, end: 0 });
 });
 
 test("pre-test queue keeps zero scores and combines weighted results within the same topic", () => {

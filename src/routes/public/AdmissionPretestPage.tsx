@@ -4,11 +4,12 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { useAuthSession } from "../../app/providers/authSessionContext";
 import { PretestCandidateResult } from "../../components/admission/PretestCandidateResult";
 import { PretestQuestion } from "../../components/admission/PretestQuestion";
+import { PretestQuestionPages } from "../../components/admission/PretestQuestionPages";
 import { PretestReceiptLink } from "../../components/admission/PretestReceiptLink";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
 import {
-  getPretestReceipt, pretestKeyPattern, pretestPath, pretestPurposeLabels, pretestWasSubmitted,
+  getPretestReceipt, pretestKeyPattern, pretestPath, pretestPurposeLabels, pretestQuestionRange, pretestWasSubmitted,
   savePretestReceipt, type CandidatePretest, type PretestAnswerMap,
 } from "../../lib/admissionPretest";
 import { admissionMutationError } from "../../lib/admissionWorkspace";
@@ -179,6 +180,7 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
   );
 
   const questions = attempt.questions ?? [];
+  const questionRange = pretestQuestionRange(questions.length, index);
   const answered = questions.filter((_, index) => answers[index] !== undefined).length;
   const firstMissing = questions.findIndex((_, index) => answers[index] === undefined);
   const receipt = accessKey ? pretestPath(programId, attempt.choice_id, accessKey) : null;
@@ -227,10 +229,14 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
             <h2 id="pretest-progress-heading"><ClipboardList size={19} aria-hidden="true" /> Progres jawaban</h2>
             <p aria-live="polite">{answered} dari {questions.length} terjawab</p>
             <progress value={answered} max={questions.length} aria-label="Jumlah soal terjawab" />
+            <PretestQuestionPages total={questions.length} start={questionRange.start} disabled={busy} onChange={go} />
             <nav aria-label="Navigasi soal" className="pretest-numbers">
-              {questions.map((_, number) => <button type="button" key={number} className={answers[number] === undefined ? "" : "is-answered"}
-                disabled={busy} aria-current={index === number ? "step" : undefined} onClick={() => go(number)}
-                aria-label={`Soal ${number + 1}, ${answers[number] === undefined ? "belum dijawab" : "terjawab"}`}>{number + 1}</button>)}
+              {questions.slice(questionRange.start, questionRange.end).map((_, offset) => {
+                const number = questionRange.start + offset;
+                return <button type="button" key={number} className={answers[number] === undefined ? "" : "is-answered"}
+                  disabled={busy} aria-current={index === number ? "step" : undefined} onClick={() => go(number)}
+                  aria-label={`Soal ${number + 1}, ${answers[number] === undefined ? "belum dijawab" : "terjawab"}`}>{number + 1}</button>;
+              })}
             </nav>
             <Button variant="outline" disabled={busy} onClick={() => void save("save")}>{busy ? "Memproses…" : "Simpan draf"}</Button>
             {firstMissing === -1 && index + 1 < questions.length && <Button disabled={busy} onClick={() => setConfirm(true)}>Kirim jawaban</Button>}

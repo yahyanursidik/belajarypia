@@ -67,6 +67,7 @@ export const pretestStatusFilters = {
   pretest_below_minimum: "Pre-test di bawah nilai minimum",
 } as const;
 export const pretestPurposeLabels: Record<PretestPurpose, string> = { selection: "Seleksi", diagnostic: "Pemetaan awal" };
+export const pretestQuestionsPerPage = 20;
 const scoreFormatter = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
 
 export function pretestScore(score: number | null) {
@@ -79,6 +80,12 @@ export function pretestBlocksAdmission(pretest: PretestSummary | null | undefine
 
 export function pretestWasSubmitted(attempt: Pick<CandidatePretest, "submitted" | "score">) {
   return attempt.submitted ?? (attempt.score !== null);
+}
+
+export function pretestQuestionRange(total: number, index: number) {
+  const position = Math.max(0, Math.min(index, total - 1));
+  const start = Math.floor(position / pretestQuestionsPerPage) * pretestQuestionsPerPage;
+  return { start, end: Math.min(start + pretestQuestionsPerPage, total) };
 }
 
 export function pretestTopicResults(questions: PretestQuestion[], answers: PretestAnswerMap) {

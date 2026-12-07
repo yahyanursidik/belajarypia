@@ -8,10 +8,9 @@ import { ProgramDialog } from "./ProgramDialog";
 
 const pageSize = 8;
 
-export function QuestionImportDialog({ destination, description, remaining, onImport, onClose }: {
+export function QuestionImportDialog({ destination, description, onImport, onClose }: {
   destination: QuestionImportDestination;
   description: string;
-  remaining?: number;
   onImport: (questions: ParsedImportQuestion[]) => void | Promise<void>;
   onClose: () => void;
 }) {
@@ -34,7 +33,6 @@ export function QuestionImportDialog({ destination, description, remaining, onIm
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const shown = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const tooMany = remaining !== undefined && valid.length > remaining;
   const actionLabel = destination === "pretest" ? "Tambahkan" : "Impor";
 
   function changeSource(text: string) {
@@ -62,7 +60,7 @@ export function QuestionImportDialog({ destination, description, remaining, onIm
   }
 
   async function submit() {
-    if (submitting.current || reading || fileError || parsed.error || !valid.length || tooMany) return;
+    if (submitting.current || reading || fileError || parsed.error || !valid.length) return;
     submitting.current = true;
     setBusy(true);
     setSaveError("");
@@ -127,7 +125,6 @@ export function QuestionImportDialog({ destination, description, remaining, onIm
               <h3 id={`${id}-preview`}>Pratinjau</h3>
               {parsed.questions.length > 0 && <p role="status">{valid.length} valid{invalidCount > 0 ? ` · ${invalidCount} perlu diperbaiki` : ""}</p>}
             </div>
-            {remaining !== undefined && <p className="question-import-muted">Sisa kapasitas pre-test {remaining} soal.</p>}
             {parsed.notice && <p className="question-import-muted" role="status">{parsed.notice}</p>}
             {parsed.error ? <p className="program-error" role="alert">{parsed.error}</p> : parsed.questions.length ? <>
               {invalidCount > 0 && <label className="question-import-check">
@@ -159,14 +156,13 @@ export function QuestionImportDialog({ destination, description, remaining, onIm
                 <Button type="button" variant="outline" size="sm" disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>Berikutnya</Button>
               </nav>}
             </> : <p className="question-import-muted">Soal dan kunci jawaban akan tampil setelah sumber diisi.</p>}
-            {tooMany && <p role="alert" className="program-error">Kurangi soal valid hingga {remaining} agar sesuai kapasitas pre-test.</p>}
           </section>
         </div>
         <footer className="question-import-footer">
           {invalidCount > 0 && valid.length > 0 && <p className="question-import-muted">{invalidCount} soal yang perlu diperbaiki akan dilewati.</p>}
           <div className="question-import-actions">
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Batal</Button>
-            <Button type="submit" disabled={busy || reading || !!fileError || !valid.length || tooMany}>
+            <Button type="submit" disabled={busy || reading || !!fileError || !valid.length}>
               {busy ? "Menyimpan…" : `${actionLabel} ${valid.length || ""} soal${valid.length && invalidCount ? " valid" : ""}`}
             </Button>
           </div>
