@@ -3874,6 +3874,7 @@ dialog.app-shell__mobile-panel::backdrop { background: #14251e80; }
 .pretest-field { display:grid; gap:.35rem; font-size:.875rem; font-weight:600; min-width:0; }
 .pretest-field small { font-weight:400; }
 .pretest-field :is(input,select,textarea) { min-width:0; min-height:44px; font-weight:400; font-size:1rem; }
+.pretest-page-picker { width:min(100%, 16rem); }
 .pretest-editor-questions, .pretest-editor-footer { border-top:1px solid hsl(var(--border)); padding-top:1rem; }
 .pretest-editor-footer { justify-content:flex-end; }
 .pretest-question-list { display:grid; gap:.55rem; margin:0; padding:0; list-style:none; }

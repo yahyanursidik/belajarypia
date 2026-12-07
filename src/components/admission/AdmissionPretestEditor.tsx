@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, BookOpen, Plus, Trash2, Upload } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuthSession } from "../../app/providers/authSessionContext";
-import { pretestPurposeLabels, type PretestConfig, type PretestQuestion as Question, type PretestVersion } from "../../lib/admissionPretest";
+import { pretestPurposeLabels, pretestQuestionRange, type PretestConfig, type PretestQuestion as Question, type PretestVersion } from "../../lib/admissionPretest";
 import { pretestBackendMissing, pretestSubmissionReady } from "../../lib/admissionPretestData";
 import { admissionMutationError } from "../../lib/admissionWorkspace";
 import { formatWibDateTime } from "../../lib/dateRange";
@@ -13,10 +13,10 @@ import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { AdmissionPretestResultSettings } from "./AdmissionPretestResultSettings";
 import { PretestQuestion } from "./PretestQuestion";
+import { PretestQuestionPages } from "./PretestQuestionPages";
 
 const emptyConfig: PretestConfig = { title: "", instructions: "", purpose: "diagnostic", passing_score: null, questions: [] };
 const newQuestion = (): Question => ({ prompt: "", topic: "", options: ["", ""], correct: -1, points: 1 });
-const maxQuestions = 50;
 type StoredDraft = { version: string | null; retired: string | null; draft: PretestConfig };
 
 function issue(config: PretestConfig) {
@@ -45,6 +45,7 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
   const [receiptReady, setReceiptReady] = useState(false);
   const [reload, setReload] = useState(0);
   const [open, setOpen] = useState<number | null>(null);
+  const [pageAt, setPageAt] = useState(0);
   const [confirmation, setConfirmation] = useState<"publish" | "retire" | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const [previewAnswer, setPreviewAnswer] = useState<number>();
@@ -58,7 +59,7 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const storage = `ypia:pretest-draft:${user?.id ?? "unknown"}:${programId}`;
   const active = !!version && !version.retired_at;
-  const remaining = maxQuestions - draft.questions.length;
+  const questionRange = pretestQuestionRange(draft.questions.length, pageAt);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -122,8 +123,13 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
     change({ questions: draft.questions.map((question, position) => position === index ? { ...question, ...patch } : question) });
   }
 
+  function showQuestion(index: number) {
+    setPageAt(index);
+    setOpen(index);
+  }
+
   function addQuestions(questions: Question[]) {
-    setOpen(draft.questions.length);
+    showQuestion(draft.questions.length);
     setFocusNew(true);
     change({ questions: [...draft.questions, ...questions] });
   }
@@ -133,7 +139,7 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
     const [question] = questions.splice(index, 1);
     questions.splice(index + step, 0, question);
     change({ questions });
-    setOpen(index + step);
+    showQuestion(index + step);
   }
 
   function openPreview() {
@@ -145,7 +151,7 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
     const invalid = issue(draft);
     if (invalid) {
       setError(invalid.message);
-      if (invalid.index !== undefined) setOpen(invalid.index);
+      if (invalid.index !== undefined) showQuestion(invalid.index);
       return;
     }
     if (action === "preview") openPreview();
@@ -234,14 +240,17 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
             <p>{draft.questions.length ? `${draft.questions.length} soal · ${draft.questions.reduce((points, question) => points + question.points, 0)} poin` : "Susun soal, ambil dari bank, atau impor dari template."}</p>
           </div>
           <div className="pretest-actions">
-            <Button variant="outline" disabled={remaining <= 0} onClick={() => setImportBank(true)}><BookOpen size={16} />Dari bank soal</Button>
-            <Button variant="outline" disabled={remaining <= 0} onClick={() => setImportFile(true)}><Upload size={16} />Impor soal</Button>
-            <Button variant="outline" disabled={remaining <= 0} onClick={() => addQuestions([newQuestion()])}><Plus size={16} />Tambah soal</Button>
+            <Button variant="outline" onClick={() => setImportBank(true)}><BookOpen size={16} />Dari bank soal</Button>
+            <Button variant="outline" onClick={() => setImportFile(true)}><Upload size={16} />Impor soal</Button>
+            <Button variant="outline" onClick={() => addQuestions([newQuestion()])}><Plus size={16} />Tambah soal</Button>
           </div>
         </header>
+        <PretestQuestionPages total={draft.questions.length} start={questionRange.start}
+          onChange={(index) => { setPageAt(index); setOpen(null); }} />
         <ol className="pretest-question-list">
-          {draft.questions.map((question, index) => (
-            <li key={index}>
+          {draft.questions.slice(questionRange.start, questionRange.end).map((question, offset) => {
+            const index = questionRange.start + offset;
+            return <li key={index}>
               <button type="button" className="pretest-question-toggle" aria-expanded={open === index}
                 aria-controls={`pretest-editor-question-${index}`} onClick={() => setOpen(open === index ? null : index)}>
                 <span>Soal {index + 1}</span><strong>{question.prompt.trim() || "Pertanyaan baru"}</strong>
@@ -288,8 +297,8 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
                   <Button variant="ghost" onClick={() => { change({ questions: draft.questions.filter((_, i) => index !== i) }); setOpen(null); }}><Trash2 size={16} />Hapus soal</Button>
                 </div>
               </div>}
-            </li>
-          ))}
+            </li>;
+          })}
         </ol>
       </section>
       {error && <p className="program-error" role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
@@ -321,9 +330,9 @@ export function AdmissionPretestEditor({ programId, bankPath }: { programId: str
           </div>
         </div>
       </Dialog>}
-      {importBank && <PretestBankPicker programId={programId} bankPath={bankPath} limit={remaining} onClose={() => setImportBank(false)}
+      {importBank && <PretestBankPicker programId={programId} bankPath={bankPath} onClose={() => setImportBank(false)}
         onImport={(questions) => { setImportBank(false); addQuestions(questions); }} />}
-      {importFile && <QuestionImportDialog destination="pretest" remaining={remaining} description="Tambahkan soal pilihan ganda ke draf pre-test."
+      {importFile && <QuestionImportDialog destination="pretest" description="Tambahkan soal pilihan ganda ke draf pre-test."
         onImport={(questions) => {
           addQuestions(questions.map((question) => ({
             prompt: question.question_text, topic: question.topic,
@@ -345,23 +354,22 @@ type BankQuestion = {
   question_banks: { name: string };
 };
 
-function PretestBankPicker({ programId, bankPath, limit, onImport, onClose }: {
+function PretestBankPicker({ programId, bankPath, onImport, onClose }: {
   programId: string;
   bankPath: string;
-  limit: number;
   onImport: (questions: Question[]) => void;
   onClose: () => void;
 }) {
   const [items, setItems] = useState<{ id: string; question: Question }[] | null>(null);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setError(false);
     setItems(null);
-    setSelected([]);
+    setSelected(new Set());
     void (async () => {
       const questions: { id: string; question: Question }[] = [];
       for (let offset = 0; ; offset += 250) {
@@ -387,6 +395,7 @@ function PretestBankPicker({ programId, bankPath, limit, onImport, onClose }: {
     return () => controller.abort();
   }, [programId, reload]);
   const filtered = items?.filter(({ question }) => `${question.topic} ${question.prompt}`.toLocaleLowerCase("id-ID").includes(query.trim().toLocaleLowerCase("id-ID")));
+  const allFilteredSelected = !!filtered?.length && filtered.every(({ id }) => selected.has(id));
   return (
     <Dialog title="Ambil dari bank soal" onClose={onClose}>
       <div className="pretest-preview">
@@ -396,6 +405,14 @@ function PretestBankPicker({ programId, bankPath, limit, onImport, onClose }: {
         <div className="pretest-actions">
           <Button asChild size="sm" variant="ghost"><Link to={bankPath} target="_blank" rel="noopener noreferrer">Kelola Bank Soal (tab baru)</Link></Button>
           <Button size="sm" variant="ghost" disabled={!items} onClick={() => setReload((value) => value + 1)}>Muat ulang soal</Button>
+          {!!filtered?.length && <Button size="sm" variant="outline" onClick={() => setSelected((current) => {
+            const next = new Set(current);
+            for (const { id } of filtered) {
+              if (allFilteredSelected) next.delete(id);
+              else next.add(id);
+            }
+            return next;
+          })}>{allFilteredSelected ? "Lepas pilihan hasil pencarian" : "Pilih semua hasil pencarian"}</Button>}
         </div>
         {error ? <div className="admission-workspace-alert" role="alert">
           <p>Bank soal belum dapat dimuat.</p><Button variant="outline" onClick={() => setReload((value) => value + 1)}>Coba lagi</Button>
@@ -403,16 +420,23 @@ function PretestBankPicker({ programId, bankPath, limit, onImport, onClose }: {
           <p className="text-sm text-muted-foreground">{items?.length ? "Tidak ada soal yang cocok." : "Belum ada soal pilihan ganda dengan kunci jawaban di bank program ini."}</p> : (
             <div className="pretest-bank-list">
               {filtered.map(({ id, question }) => <label key={id}>
-                <input type="checkbox" checked={selected.includes(id)} disabled={!selected.includes(id) && selected.length >= limit}
-                  onChange={(event) => setSelected((current) => event.target.checked ? [...current, id] : current.filter((value) => value !== id))} />
+                <input type="checkbox" checked={selected.has(id)} onChange={(event) => {
+                  const checked = event.target.checked;
+                  setSelected((current) => {
+                    const next = new Set(current);
+                    if (checked) next.add(id);
+                    else next.delete(id);
+                    return next;
+                  });
+                }} />
                 <span><strong>{question.prompt}</strong><small>{question.topic}</small></span>
               </label>)}
             </div>
           )}
         <div className="pretest-actions">
           <Button variant="outline" onClick={onClose}>Batal</Button>
-          <Button disabled={!selected.length} onClick={() => onImport((items ?? []).filter(({ id }) => selected.includes(id)).map(({ question }) => question))}>
-            Tambahkan {selected.length || ""} soal
+          <Button disabled={!selected.size} onClick={() => onImport((items ?? []).filter(({ id }) => selected.has(id)).map(({ question }) => question))}>
+            Tambahkan {selected.size || ""} soal
           </Button>
         </div>
       </div>

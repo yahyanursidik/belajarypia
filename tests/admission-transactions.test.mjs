@@ -31,6 +31,7 @@ async function fixture(t) {
     "../supabase/migrations/202612070001_admission_selection_and_commitments.sql",
     "../supabase/migrations/202612070002_admission_pretests.sql",
     "../supabase/migrations/202612070003_admission_pretest_results.sql",
+    "../supabase/migrations/202612070004_admission_pretest_question_capacity.sql",
   ])
     await db.exec(await readFile(new URL(file, import.meta.url), "utf8"));
   await db.query(
@@ -702,6 +703,45 @@ test("below-minimum pre-test blocks selection and enrollment, and audited retrie
   const accepted = (await db.query("select admin_accept_application($1,null,'under_review',$2) as result", [entry, approval.review_updated_at])).rows[0].result;
   assert.ok(accepted.enrollment_id);
   assert.equal((await db.query("select count(*)::int as total from audit_logs where action in ('admission.pretest.retry','admission.pretest.receipt')")).rows[0].total, 2);
+});
+
+test("pre-tests can publish and grade 80, 200, and more questions without a fixed answer size cap", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db);
+  await resultSettings(db, "report");
+  let previous = null;
+  for (const total of [80, 200, 480]) {
+    await setActor(db);
+    const questions = Array.from({ length: total }, (_, index) => ({
+      ...pretestConfig.questions[0], prompt: `Soal ${index + 1}`, topic: index % 2 ? "Teori" : "Praktik", points: 1,
+    }));
+    previous = await publishPretest(db, { ...pretestConfig, questions }, previous);
+    assert.equal(previous.questions.length, total);
+    assert.equal(previous.questions.at(-1).prompt, `Soal ${total}`);
+
+    await setActor(db, "", "");
+    const key = total.toString(16).padStart(64, "0");
+    const { pretest_choice_id: entry } = await submitWithPretest(db, form, `large-${total}@example.test`, key);
+    const initial = await candidatePretest(db, entry, key);
+    assert.equal(initial.question_count, total);
+    assert.equal(initial.questions.at(-1).correct, undefined);
+    const answers = Object.fromEntries(questions.map((_, index) => [index, Number(index % 4 === 0)]));
+    if (total === 200) {
+      await assert.rejects(() => candidatePretest(db, entry, key, "save", { [total]: 0 }, initial.updated_at), /pilihan jawaban tidak valid/);
+    }
+    const saved = await candidatePretest(db, entry, key, "save", answers, initial.updated_at);
+    assert.equal(Object.keys(saved.answers).length, total);
+    assert.deepEqual((await candidatePretest(db, entry, key)).answers, answers);
+    const result = await candidatePretest(db, entry, key, "submit", answers, saved.updated_at);
+    assert.equal(result.score, 75);
+    assert.equal(result.status, "passed");
+    assert.equal(result.answers, null);
+    assert.equal(result.questions, null);
+    assert.deepEqual(result.report, { correct_count: total * 3 / 4, topics: [
+      { label: "Praktik", total: total / 2, earned: total / 4 },
+      { label: "Teori", total: total / 2, earned: total / 2 },
+    ] });
+  }
 });
 
 test("account ownership and admin scope control access, diagnostics leave the decision to the panel", async (t) => {
