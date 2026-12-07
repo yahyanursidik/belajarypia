@@ -1,5 +1,6 @@
 import { Refine } from "@refinedev/core";
 import type { PropsWithChildren } from "react";
+import { organizationUnitsPath } from "../../lib/organization";
 import { accessControlProvider } from "./accessControlProvider";
 import { authProvider } from "./authProvider";
 import { dataProvider } from "./dataProvider";
@@ -23,14 +24,14 @@ export function RefineAppProvider({ children }: PropsWithChildren) {
         { name: "superadmin", list: "/superadmin" },
         {
           name: "organizations",
-          list: "/superadmin/unit-governance",
-          create: "/superadmin/unit-governance",
+          list: organizationUnitsPath,
+          create: organizationUnitsPath,
           meta: { label: "Organisasi" },
         },
         {
           name: "units",
-          list: "/superadmin/unit-governance",
-          create: "/superadmin/unit-governance",
+          list: organizationUnitsPath,
+          create: organizationUnitsPath,
           meta: { label: "Unit" },
         },
         {

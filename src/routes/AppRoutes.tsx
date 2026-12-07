@@ -215,6 +215,11 @@ const GlobalSettingsPage = lazy(() =>
     default: module.GlobalSettingsPage,
   })),
 );
+const UnitGovernancePage = lazy(() =>
+  import("./superadmin/UnitGovernancePage").then((module) => ({
+    default: module.UnitGovernancePage,
+  })),
+);
 const SystemAuditPage = lazy(() =>
   import("./superadmin/SystemAuditPage").then((module) => ({
     default: module.SystemAuditPage,
@@ -575,6 +580,7 @@ export function AppRoutes() {
           <Route path="pengumuman" element={<AdminAnnouncementsPage />} />
           <Route path="informasi" element={<AnnouncementInboxPage/>}/>
           <Route path="pengaturan" element={<GlobalSettingsPage />} />
+          <Route path="unit" element={<UnitGovernancePage />} />
           <Route path="sertifikat" element={<CertificateTemplatesPage />} />
           <Route path="sertifikat/kelayakan" element={<CertificateEligibilityPage />} />
           <Route path="sertifikat/antrean" element={<CertificateQueuePage />} />

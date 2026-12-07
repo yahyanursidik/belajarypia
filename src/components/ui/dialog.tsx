@@ -5,10 +5,11 @@ import { Button } from "./button";
 const activeDialogs = new Set<HTMLDialogElement>();
 let previousBodyOverflow = "";
 
-export function Dialog({ title, description, children, onClose, busy = false, className = "", initialFocus }: {
+export function Dialog({ title, description, children, footer, onClose, busy = false, className = "", initialFocus }: {
   title: string;
   description?: string;
   children: ReactNode;
+  footer?: ReactNode;
   onClose: () => void;
   busy?: boolean;
   className?: string;
@@ -42,5 +43,6 @@ export function Dialog({ title, description, children, onClose, busy = false, cl
       <Button type="button" variant="ghost" size="icon" onClick={onClose} disabled={busy} aria-label="Tutup dialog"><X className="h-4 w-4" /></Button>
     </header>
     <div className="workspace-dialog__body">{children}</div>
+    {footer && <footer className="workspace-dialog__footer">{footer}</footer>}
   </dialog>;
 }
