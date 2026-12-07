@@ -187,6 +187,9 @@ const AdmissionCommitmentPage = lazy(() =>
     default: module.AdmissionCommitmentPage,
   })),
 );
+const AdmissionPretestPage = lazy(() =>
+  import("./public/AdmissionPretestPage").then((module) => ({ default: module.AdmissionPretestPage })),
+);
 const ProgramDetailPage = lazy(() =>
   import("./public/ProgramDetailPage").then((module) => ({
     default: module.ProgramDetailPage,
@@ -321,6 +324,7 @@ export function AppRoutes() {
         <Route path="/pendaftaran/:programId" element={<PublicLayout><AdmissionPortalPage /></PublicLayout>}>
           <Route path="komitmen" element={<AdmissionCommitmentPage />} />
         </Route>
+        <Route path="/pendaftaran/:programId/pre-test" element={<PublicLayout><AdmissionPretestPage /></PublicLayout>} />
         <Route path="/cek-status" element={<PublicLayout><AdmissionStatusPage /></PublicLayout>} />
         <Route path="/katalog/:programId" element={<PublicLayout><ProgramDetailPage /></PublicLayout>} />
         <Route path="/dashboard" element={<DashboardRedirect />} />

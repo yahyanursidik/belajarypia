@@ -21,6 +21,7 @@ import {
   CardDescription,
 } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import { PretestReceiptLink } from "../../components/admission/PretestReceiptLink";
 import {
   admissionCommitmentPath,
   applicantStatusLabels,
@@ -33,6 +34,8 @@ import {
   type RegistrationFormField,
 } from "../../lib/admission";
 import { loadPublicProgramAdmission } from "../../lib/admissionData";
+import { getPretestReceipt, pretestKeyPattern, pretestPath, pretestReceipt, savePretestReceipt, type PublicPretest } from "../../lib/admissionPretest";
+import { loadPublicPretest } from "../../lib/admissionPretestData";
 import { formatWibDateTime, wibDateKey } from "../../lib/dateRange";
 import { validHttpLink } from "../../lib/admissionWorkspace";
 import type { Program } from "../../lib/organization";
@@ -160,6 +163,8 @@ export function AdmissionPortalPage() {
 
   const [program, setProgram] = useState<Program | null>(null);
   const [formConfig, setFormConfig] = useState<RegistrationForm | null>(null);
+  const [publicPretest, setPublicPretest] = useState<PublicPretest | null>(null);
+  const [pretestAccess, setPretestAccess] = useState<{ choiceId: string; key: string | null } | null>(null);
   const [fields, setFields] = useState<RegistrationFormField[]>([]);
   const [commitmentAccepted, setCommitmentAccepted] = useState(false);
   const [invalidDriveKey, setInvalidDriveKey] = useState<string | null>(null);
@@ -214,6 +219,8 @@ export function AdmissionPortalPage() {
       setAlreadyApplied(false);
       setIsSuccess(false);
       setSubmittedApplicantId(null);
+      setPretestAccess(null);
+      setPublicPretest(null);
       setAssignedGroup(null);
       setGroupLinkError(null);
       setStandardData({ ...emptyStandardData, email: userEmail ?? "" });
@@ -229,11 +236,14 @@ export function AdmissionPortalPage() {
         setFormConfig(nextForm);
         setFields([]);
         if (nextForm && isRegistrationOpen(nextForm)) {
-          const { data, error } = await supabase.from("registration_form_fields").select("*")
-            .eq("form_id", nextForm.id).order("order_no").abortSignal(signal);
+          const [{ data, error }, pretest] = await Promise.all([
+            supabase.from("registration_form_fields").select("*").eq("form_id", nextForm.id).order("order_no").abortSignal(signal),
+            programId ? loadPublicPretest(programId, signal).catch(() => null) : null,
+          ]);
           if (signal.aborted) return;
           if (error) throw new Error("Pertanyaan formulir belum dapat dimuat.");
           setFields(data ?? []);
+          setPublicPretest(pretest);
         }
         if (!userId || !nextProgram) return;
 
@@ -441,6 +451,9 @@ export function AdmissionPortalPage() {
         };
       });
 
+      const receipt = !userId && programId && crypto.subtle
+        ? await pretestReceipt(getPretestReceipt(programId)) : null;
+      if (receipt && programId) savePretestReceipt(programId, null, receipt.key);
       const { data: submission, error: submissionError } =
         await supabase.functions.invoke("submit-admission", {
           body: {
@@ -452,6 +465,7 @@ export function AdmissionPortalPage() {
             p_gender: standardData.gender || null,
             p_birth_date: standardData.birth_date || null,
             p_answers: answersToSubmit,
+            p_pretest_access_hash: receipt?.hash ?? null,
             ...(typeof formConfig.selection_required === "boolean" && formConfig.updated_at ? {
               p_form_id: formConfig.id,
               p_form_updated_at: formConfig.updated_at,
@@ -466,6 +480,13 @@ export function AdmissionPortalPage() {
         throw submissionError ?? new Error("Pendaftaran tidak dapat disimpan.");
 
       setSubmittedApplicantId(applicantId);
+      if (programId && typeof submission.pretest_choice_id === "string") {
+        const issuedKey = typeof submission.pretest_access_key === "string" && pretestKeyPattern.test(submission.pretest_access_key)
+          ? submission.pretest_access_key : null;
+        const key = issuedKey ?? receipt?.key ?? null;
+        if (key) savePretestReceipt(programId, submission.pretest_choice_id, key);
+        setPretestAccess({ choiceId: submission.pretest_choice_id, key });
+      }
       setAssignedGroup(null);
       setGroupLinkError(null);
       setStandardData((current) => ({ ...current, phone: normalizedPhone }));
@@ -586,10 +607,17 @@ export function AdmissionPortalPage() {
             <p className="text-slate-600 mb-8 leading-relaxed">
               Terima kasih, <strong>{standardData.full_name}</strong>.
               Pendaftaran Anda untuk program <strong>{program.name}</strong>{" "}
-              sudah tercatat. {formConfig.selection_required
+              sudah tercatat. {pretestAccess ? "Lanjutkan ke pre-test pada bagian di bawah." : formConfig.selection_required
                 ? "Pengelola akan meninjau hasil seleksi sebelum menetapkan penerimaan. Pantau perkembangannya melalui Cek Status."
                 : "Tim admin akan meninjau pengajuan Anda."}
             </p>
+
+            {pretestAccess && <section className="pretest-success-panel" aria-labelledby="admission-pretest-next">
+              <h3 id="admission-pretest-next">Kerjakan pre-test</h3>
+              <p>{pretestAccess.key ? "Simpan tautan pribadi agar bisa melanjutkan dari perangkat lain." : "Gunakan akun pendaftaran ini untuk melanjutkan pre-test atau melihat hasil."}</p>
+              <Button asChild className="min-h-11"><Link to={pretestPath(program.id, pretestAccess.choiceId, pretestAccess.key)}>Buka pre-test</Link></Button>
+              {pretestAccess.key && <PretestReceiptLink path={pretestPath(program.id, pretestAccess.choiceId, pretestAccess.key)} />}
+            </section>}
 
             {/* Group Invitation Link Section */}
             {normalizeGroupSettings(formConfig?.group_settings).platform !==
@@ -775,6 +803,14 @@ export function AdmissionPortalPage() {
                   </div>
                 )}
 
+                {publicPretest && <section className="admission-selection-panel" aria-label="Pre-test pendaftaran">
+                  <ClipboardCheck size={20} aria-hidden="true" />
+                  <div>
+                    <h4>{publicPretest.title}</h4>
+                    <p>Pre-test · {publicPretest.question_count} soal setelah formulir dikirim.</p>
+                    <p>{publicPretest.purpose === "selection" ? `Nilai minimum seleksi ${publicPretest.passing_score} dari 100.` : "Panitia menggunakan hasil untuk memetakan pengetahuan awal Anda."}</p>
+                  </div>
+                </section>}
                 {formConfig.selection_required && (
                   <section className="admission-selection-panel" aria-label="Tahap seleksi">
                     <ClipboardCheck size={21} aria-hidden="true" />

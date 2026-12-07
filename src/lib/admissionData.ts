@@ -89,8 +89,15 @@ async function loadAdmissionApplications(signal: AbortSignal) {
     .from("applicant_program_choices").select(`${columns},${relations}`)
     .order("created_at", { ascending: false }).order("id")
     .range(offset, offset + 499).abortSignal(signal));
+  const selectionColumns = `${choiceColumns},selection_required,selection_approved_at`;
   try {
-    return await read(`${choiceColumns},selection_required,selection_approved_at`);
+    return await read(`${selectionColumns},admission_pretest_assignments(purpose,status,score)`);
+  } catch (problem) {
+    const code = (problem as { code?: string } | null)?.code;
+    if (signal.aborted || !["PGRST200", "PGRST205", "42703", "PGRST204"].includes(code ?? "")) throw problem;
+  }
+  try {
+    return await read(selectionColumns);
   } catch (problem) {
     const code = (problem as { code?: string } | null)?.code;
     if (signal.aborted || (code !== "42703" && code !== "PGRST204")) throw problem;

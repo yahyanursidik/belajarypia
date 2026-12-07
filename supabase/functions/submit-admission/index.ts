@@ -19,6 +19,7 @@ type AdmissionSubmission = {
   p_form_id?: string;
   p_form_updated_at?: string;
   p_commitment_accepted?: boolean;
+  p_pretest_access_hash?: string | null;
 };
 
 const corsHeaders = {
@@ -33,7 +34,7 @@ Deno.serve(async (request) => {
   }
 
   if (request.method === "GET") {
-    return json({ configured_forms: true });
+    return json({ configured_forms: true, pretest_receipts: true });
   }
 
   if (request.method !== "POST") {
@@ -58,6 +59,12 @@ Deno.serve(async (request) => {
     )) {
       return json({ error: "Buka ulang formulir untuk mengirim versi pendaftaran terbaru." }, 400);
     }
+    const withPretest = Object.hasOwn(body, "p_pretest_access_hash");
+    if (withPretest && body.p_pretest_access_hash !== null && (
+      typeof body.p_pretest_access_hash !== "string" || !/^[a-f0-9]{64}$/.test(body.p_pretest_access_hash)
+    )) {
+      return json({ error: "Tautan pre-test tidak valid. Buka ulang formulir." }, 400);
+    }
 
     const supabaseUrl = requiredEnv("SUPABASE_URL");
     const supabaseAnonKey = requiredEnv("SUPABASE_ANON_KEY");
@@ -73,30 +80,38 @@ Deno.serve(async (request) => {
     const adminClient = createClient(supabaseUrl, requiredEnv("SUPABASE_SERVICE_ROLE_KEY"), {
       auth: { persistSession: false },
     });
-    const { data: applicantId, error: submissionError } = await adminClient.rpc(
-      "submit_program_application",
-      {
-        p_program_id: body.p_program_id,
-        p_full_name: body.p_full_name,
-        p_email: body.p_email,
-        p_phone: body.p_phone,
-        p_city: body.p_city ?? null,
-        p_gender: body.p_gender ?? null,
-        p_birth_date: body.p_birth_date ?? null,
-        p_answers: answers.map((answer) => ({
-          field_key: answer?.field_key ?? answer?.form_field_key,
-          value_text: answer?.value_text,
-          value_json: answer?.value_json,
-        })),
-        p_submitter_id: user?.id ?? null,
-        p_submitter_email: user?.email ?? null,
-        ...(hasVersion ? {
-          p_form_id: body.p_form_id,
-          p_form_updated_at: body.p_form_updated_at,
-          p_commitment_accepted: body.p_commitment_accepted,
-        } : {}),
-      },
-    );
+    const args = {
+      p_program_id: body.p_program_id,
+      p_full_name: body.p_full_name,
+      p_email: body.p_email,
+      p_phone: body.p_phone,
+      p_city: body.p_city ?? null,
+      p_gender: body.p_gender ?? null,
+      p_birth_date: body.p_birth_date ?? null,
+      p_answers: answers.map((answer) => ({
+        field_key: answer?.field_key ?? answer?.form_field_key,
+        value_text: answer?.value_text,
+        value_json: answer?.value_json,
+      })),
+      p_submitter_id: user?.id ?? null,
+      p_submitter_email: user?.email ?? null,
+    };
+    const version = {
+      p_form_id: body.p_form_id ?? null,
+      p_form_updated_at: body.p_form_updated_at ?? null,
+      p_commitment_accepted: body.p_commitment_accepted ?? false,
+    };
+    if (withPretest) {
+      const { data, error } = await adminClient.rpc("submit_program_application_with_pretest", {
+        ...args, ...version, p_pretest_access_hash: body.p_pretest_access_hash ?? null,
+      });
+      if (!error) return json(data);
+      if (error.code !== "PGRST202") return json({ error: error.message }, 400);
+    }
+
+    const { data: applicantId, error: submissionError } = await adminClient.rpc("submit_program_application", {
+      ...args, ...(hasVersion ? version : {}),
+    });
 
     if (submissionError) {
       return json({ error: submissionError.message }, 400);

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Papa from "papaparse";
 import { admissionCommitmentPath, googleDriveShareLink } from "../src/lib/admission.ts";
+import { pretestBlocksAdmission, pretestTopicResults } from "../src/lib/admissionPretest.ts";
 import {
   admissionCsvRows,
   admissionDateRange,
@@ -39,6 +40,24 @@ const application = (id, applicant_id, program_id, review_status) => ({
     status: "accepted",
   },
   programs: program,
+});
+
+test("pre-test queue keeps zero scores and combines weighted results within the same topic", () => {
+  const below = { purpose: "selection", status: "below_minimum", score: 0 };
+  const pending = { purpose: "diagnostic", status: "pending", score: null };
+  const rows = [
+    { ...application("c1", "a1", "p1", "submitted"), admission_pretest_assignments: below },
+    { ...application("c2", "a2", "p1", "under_review"), admission_pretest_assignments: pending },
+    application("c3", "a3", "p2", "submitted"),
+  ];
+  assert.deepEqual(filterApplications(rows, "all", "pretest_submitted", "").map((row) => row.id), ["c1"]);
+  assert.deepEqual(filterApplications(rows, "all", "pretest_pending", "").map((row) => row.id), ["c2"]);
+  assert.deepEqual(filterApplications(rows, "all", "pretest_below_minimum", "").map((row) => row.id), ["c1"]);
+  assert.equal(pretestBlocksAdmission(below), true);
+  assert.equal(pretestBlocksAdmission(pending), false);
+  assert.deepEqual(pretestTopicResults([
+    { topic: "Dasar", points: 3, correct: 0 }, { topic: " dasar ", points: 2, correct: 1 },
+  ], { 0: 0, 1: 0 }), [{ label: "Dasar", earned: 3, total: 5 }]);
 });
 
 test("the form builder validates commitment content and links the saved version", () => {

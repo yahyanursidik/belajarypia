@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   filterProgramCurriculum,
   normalizeProgramFlags,
@@ -17,6 +18,7 @@ import {
 } from "../src/lib/programWorkspace.ts";
 import { roundLearningScore, summarizeProgramLearning } from "../src/lib/programLearningReport.ts";
 import { parseQuizImport } from "../src/lib/quiz.ts";
+import { parseQuestionSource, questionImportTemplate, readQuestionImportFile } from "../src/lib/questionImport.ts";
 
 test("workspace preserves directory context without accepting external or record return paths", () => {
   const directory = "/system/program?status=draft&q=tahsin&page=2";
@@ -258,4 +260,60 @@ test("question text import requires an existing answer key and distinct nonempty
     )[0].isValid,
     false,
   );
+});
+
+test("every downloadable question template imports in its matching editor", async () => {
+  for (const [destination, type] of [["bank", "multiple_choice"], ["bank", "essay"], ["pretest", "multiple_choice"]]) {
+    for (const format of ["txt", "csv"]) {
+      const path = questionImportTemplate(format, type, destination);
+      const source = await readFile(new URL(`../public${path}`, import.meta.url), "utf8");
+      const file = await readQuestionImportFile(new File([source], path.slice(1)));
+      assert.equal(file.format, format);
+      const result = parseQuestionSource(file.text, file.format, type, destination);
+      assert.equal(result.error, undefined, path);
+      assert.ok(result.questions.length >= 2, path);
+      assert.ok(result.questions.every((question) => question.isValid && question.question_type === type), path);
+      if (destination === "pretest") assert.ok(result.questions.every(({ topic }) => topic.trim()), path);
+      if (type === "essay") assert.ok(result.questions.every(({ grading_guide }) => grading_guide.trim()), path);
+    }
+  }
+});
+
+test("question file reader checks format, size, encoding and empty files", async () => {
+  await assert.rejects(() => readQuestionImportFile(new File(["soal"], "soal.xlsx")), /\.txt atau \.csv/);
+  await assert.rejects(() => readQuestionImportFile(new File([" "], "kosong.csv")), /berkas soal kosong/i);
+  await assert.rejects(() => readQuestionImportFile(new File([new Uint8Array([0xff])], "encoding.txt")), /UTF-8/);
+  await assert.rejects(() => readQuestionImportFile(new File([new Uint8Array(1024 * 1024 + 1)], "besar.txt")), /1 MB/);
+});
+
+test("CSV accepts UTF-8 and spreadsheet separators, quoted commas, and multi-line cells", () => {
+  const csv = "\uFEFFsep=;\r\npertanyaan;pilihan_a;pilihan_b;kunci;poin;topik\r\n" +
+    '"Huruf, suara, dan contoh?\r\nPilih satu.";ب;ت;b;8;"Bacaan; dasar"\r\n';
+  const { error, questions } = parseQuestionSource(csv, "csv", "multiple_choice", "pretest");
+  assert.equal(error, undefined);
+  assert.equal(questions[0].isValid, true);
+  assert.equal(questions[0].question_text, "Huruf, suara, dan contoh?\r\nPilih satu.");
+  assert.equal(questions[0].correct_answer, "B");
+  assert.equal(questions[0].points, 8);
+  assert.equal(questions[0].topic, "Bacaan; dasar");
+  assert.match(parseQuestionSource('pertanyaan,panduan,poin\n"Kutipan belum selesai,panduan,12', "csv", "essay", "bank").error, /tanda kutip/);
+  assert.match(parseQuestionSource("pertanyaan,panduan,poin\nSoal,Panduan,10", "csv", "multiple_choice", "bank").error, /Judul kolom/);
+});
+
+test("question import reports malformed keys, empty and duplicate choices, and pre-test limits before saving", () => {
+  const source = "Data latihan\n\n1. Pilih jawaban\nA. Satu\nB. Dua\nKunci: B\nPoin: 25\nTopik: Dasar\n" +
+    "2. Salah format\nA. Sama\nB. sama\nKunci: A dan B\nPoin: 125\n3.\nA. Tiga\nB.\nKunci: B";
+  const { questions, notice } = parseQuestionSource(source, "txt", "multiple_choice", "pretest");
+  assert.match(notice, /nomor soal pertama/);
+  assert.equal(questions[0].isValid, true);
+  assert.equal(questions[1].reference, "Soal 2");
+  assert.equal(questions[1].errors.length, 3);
+  assert.ok(questions[2].errors.some((error) => /pertanyaan/.test(error)));
+  assert.ok(questions[2].errors.some((error) => /pilihan jawaban/.test(error)));
+  const multiline = parseQuizImport("1. Jelaskan prosesnya.\nGunakan satu contoh.\nPanduan: Sertakan alasan.\nPoin: 7", "essay")[0];
+  assert.equal(multiline.question_text, "Jelaskan prosesnya.\nGunakan satu contoh.");
+  assert.equal(multiline.isValid, true);
+  const malformedCsv = parseQuestionSource("pertanyaan,pilihan_a,pilihan_b,kunci,poin\nSumber,Satu,Dua,A,1,asing", "csv", "multiple_choice", "bank");
+  assert.equal(malformedCsv.questions[0].isValid, false);
+  assert.match(malformedCsv.questions[0].errors[0], /di luar kolom/);
 });

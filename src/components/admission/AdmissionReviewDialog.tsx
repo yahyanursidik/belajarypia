@@ -25,10 +25,13 @@ import { supabase } from "../../lib/supabase";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { AdmissionDecisionDialog } from "./AdmissionDecisionDialog";
+import { AdmissionPretestReview } from "./AdmissionPretestReview";
+import { pretestScore, pretestStatusLabels } from "../../lib/admissionPretest";
 
 const detailSections = [
   { key: "profile", label: "Data pendaftar" },
   { key: "answers", label: "Jawaban" },
+  { key: "pretest", label: "Pre-test" },
   { key: "notes", label: "Catatan" },
 ] as const;
 type Answer = ApplicantAnswer & { label: string; attachment: boolean };
@@ -72,6 +75,7 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
   const status = applicationStatus(row);
   const selectionStage = applicationSelectionStage(row);
   const agreement = details?.commitment_agreement;
+  const pretest = row.admission_pretest_assignments;
   const notes = notesDraft ?? row.notes ?? "";
   const dirtyNotes = notes.trim() !== (row.notes ?? "").trim();
   const notesRequired = status === "revision_requested" || status === "rejected";
@@ -225,8 +229,8 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
           </div>
         </div>
       )}
-      <nav className="admission-detail-nav" aria-label="Bagian detail pendaftaran">
-        {detailSections.map(({ key, label }) => (
+      <nav className={`admission-detail-nav${pretest ? " admission-detail-nav-with-pretest" : ""}`} aria-label="Bagian detail pendaftaran">
+        {detailSections.filter(({ key }) => key !== "pretest" || pretest).map(({ key, label }) => (
           <button key={key} type="button" aria-pressed={section === key} aria-controls="admission-detail-section"
             onClick={() => setSection(key)}>{label}</button>
         ))}
@@ -234,6 +238,10 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
       <div id="admission-detail-section">
         {section === "profile" && (
           <section className="admission-detail-panel" aria-label="Identitas dan program">
+            {pretest && <div className="pretest-profile-summary">
+              <div><h4>Pre-test pendaftaran</h4><p>{pretestStatusLabels[pretest.status]}{pretest.score !== null && ` · ${pretestScore(pretest.score)}`}</p></div>
+              <Button size="sm" variant="outline" onClick={() => setSection("pretest")}>Lihat pre-test</Button>
+            </div>}
             {selectionStage && (
               <div className="admission-selection-panel">
                 <ClipboardCheck size={21} aria-hidden="true" />
@@ -326,6 +334,8 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
               }))}
           </section>
         )}
+        {section === "pretest" && pretest && <AdmissionPretestReview choiceId={row.id} programId={row.program_id}
+          settingsPath={`${programSectionPath(basePath, row.program_id, "pendaftaran")}?bagian=pre-test`} onUpdate={onRefresh} />}
         {section === "notes" && (
           <section className="admission-detail-panel" aria-label="Catatan peninjauan">
             <label className="admission-section-title" htmlFor="admission-notes">Catatan internal</label>

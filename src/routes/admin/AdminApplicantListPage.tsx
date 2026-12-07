@@ -11,6 +11,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { applicantStatusLabels, normalizeGroupSettings } from "../../lib/admission";
 import { loadAdmissionWorkspace } from "../../lib/admissionData";
+import { pretestScore, pretestStatusFilters, pretestStatusLabels } from "../../lib/admissionPretest";
 import {
   admissionCsvRows, admissionDateRange, admissionGroupBuckets, admissionPage, admissionSelectionFilters, admissionStatusTone, admissionWindowLabels,
   applicationSelectionStage, applicationStatus, filterApplications, latestProgramForms, programAdmissionPublication,
@@ -72,6 +73,7 @@ function AdmissionTable({ rows, detailPath, fromQueue = false }: {
           {rows.map((row) => {
             const status = applicationStatus(row);
             const selection = applicationSelectionStage(row);
+            const pretest = row.admission_pretest_assignments;
             const programName = row.programs?.name ?? "Program tidak tersedia";
             const action = status === "accepted" || status === "rejected" ? "Lihat hasil" : "Tinjau";
             return (
@@ -89,6 +91,7 @@ function AdmissionTable({ rows, detailPath, fromQueue = false }: {
                     {applicantStatusLabels[status]}
                   </span>
                   {selection && <small>{selection === "approved" ? "Lolos seleksi" : "Menunggu seleksi"}</small>}
+                  {pretest && <small>Pre-test · {pretestStatusLabels[pretest.status]}{pretest.score === null ? "" : ` · ${pretestScore(pretest.score)}`}</small>}
                 </td>
                 <td role="cell" className="admission-table-date">
                   <time dateTime={row.created_at}>{formatWibDateTime(row.created_at)}</time>
@@ -149,6 +152,7 @@ export function AdminApplicantListPage() {
   const rawStatus = params.get("status") || "all";
   const status = rawStatus === "pending" || Object.hasOwn(applicantStatusLabels, rawStatus)
     || Object.hasOwn(admissionSelectionFilters, rawStatus)
+    || Object.hasOwn(pretestStatusFilters, rawStatus)
     ? rawStatus : "all";
   const query = params.get("q") ?? "";
   const startDate = params.get("from") ?? "";
@@ -444,6 +448,7 @@ export function AdminApplicantListPage() {
                 {Object.entries(applicantStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 <optgroup label="Tahap seleksi">
                   {Object.entries(admissionSelectionFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  {Object.entries(pretestStatusFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </optgroup>
               </select>
             </label>
