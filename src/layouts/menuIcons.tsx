@@ -1,6 +1,7 @@
 import {
   BadgeCheck,
   BookOpen,
+  Building2,
   CalendarDays,
   ClipboardCheck,
   FileText,
@@ -44,4 +45,5 @@ export const menuIcon = {
   transaction: ReceiptText,
   verified: BadgeCheck,
   userSettings: UserCog,
+  organization: Building2,
 } as const;

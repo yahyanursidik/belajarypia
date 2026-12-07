@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { menuIcon } from "../layouts/menuIcons";
 import type { RoleCode } from "./auth";
+import { organizationUnitsPath } from "./organization";
 
 export type AppNavItem = {
   href: string;
@@ -69,6 +70,7 @@ export function getNavigationForRole(role: RoleCode | null): AppNavItem[] {
         },
         { href: "/system/helpdesk", label: "Helpdesk", description: "Tiket dan tindak lanjut layanan", group: "Operasional", icon: menuIcon.helpdesk, keywords: ["bantuan", "tiket", "keluhan"] },
         { href: "/system/konten", label: "Review Konten", description: "Moderasi materi pembelajaran", group: "Tata Kelola", icon: menuIcon.contentReview, keywords: ["moderasi", "materi", "review"] },
+        { href: organizationUnitsPath, label: "Organisasi & Unit", description: "Daftar unit pengelola program", group: "Tata Kelola", icon: menuIcon.organization, keywords: ["yayasan", "unit program", "pengaturan unit"] },
         { href: "/system/pengguna", label: "Akses & Pengguna", description: "Akun, peran, dan hak akses", group: "Tata Kelola", icon: menuIcon.userSettings, keywords: ["role", "akun", "staf", "pengajar"] },
         { href: "/system/audit", label: "Audit Sistem", description: "Jejak aktivitas dan keamanan", group: "Tata Kelola", icon: menuIcon.audit, keywords: ["log", "aktivitas", "keamanan"] },
         {

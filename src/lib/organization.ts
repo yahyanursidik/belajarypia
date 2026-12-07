@@ -1,6 +1,8 @@
 export type OrganizationStatus = "active" | "archived";
 export type ProgramStatus = "draft" | "active" | "archived";
 
+export const organizationUnitsPath = "/system/unit";
+
 export type MvpFeatureFlagKey =
   | "use_payment"
   | "use_whatsapp_group"
@@ -52,6 +54,17 @@ export type Unit = {
   status: OrganizationStatus;
   organizations?: Pick<Organization, "name"> | null;
 };
+
+export function programUnitOptions<T extends Pick<Unit, "id" | "status">>(
+  units: readonly T[],
+  assignedUnitId?: string,
+) {
+  const options = units.filter((unit) => unit.status === "active" || unit.id === assignedUnitId);
+  return {
+    options,
+    initialUnitId: assignedUnitId ?? (options.length === 1 ? options[0].id : ""),
+  };
+}
 
 export type Program = {
   id: string;

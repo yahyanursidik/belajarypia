@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { programUnitOptions } from "../src/lib/organization.ts";
 import {
   filterProgramCurriculum,
   normalizeProgramFlags,
@@ -19,6 +20,16 @@ import {
 import { roundLearningScore, summarizeProgramLearning } from "../src/lib/programLearningReport.ts";
 import { parseQuizImport } from "../src/lib/quiz.ts";
 import { parseQuestionSource, questionImportTemplate, readQuestionImportFile } from "../src/lib/questionImport.ts";
+
+test("program creation requires an explicit unit when several are active and keeps an assigned archived unit editable", () => {
+  const arabic = { id: "arabic", status: "active" };
+  const quran = { id: "quran", status: "active" };
+  const old = { id: "old", status: "archived" };
+  assert.deepEqual(programUnitOptions([arabic, quran, old]), { options: [arabic, quran], initialUnitId: "" });
+  assert.deepEqual(programUnitOptions([arabic, old]), { options: [arabic], initialUnitId: arabic.id });
+  assert.deepEqual(programUnitOptions([old]), { options: [], initialUnitId: "" });
+  assert.deepEqual(programUnitOptions([arabic, old], old.id), { options: [arabic, old], initialUnitId: old.id });
+});
 
 test("workspace preserves directory context without accepting external or record return paths", () => {
   const directory = "/system/program?status=draft&q=tahsin&page=2";
