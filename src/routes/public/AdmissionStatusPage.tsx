@@ -5,10 +5,17 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { supabase } from "../../lib/supabase";
-import { applicantStatusLabels, type ApplicantStatus } from "../../lib/admission";
+import { admissionSelectionStage, applicantStatusLabels, type ApplicantStatus } from "../../lib/admission";
 import { useAuthSession } from "../../app/providers/authSessionContext";
 
-type StatusResult = { id: string; full_name: string; status: ApplicantStatus; program_name: string };
+type StatusResult = {
+  id: string;
+  full_name: string;
+  status: ApplicantStatus;
+  program_name: string;
+  selection_required?: boolean;
+  selection_approved_at?: string | null;
+};
 
 async function lookupStatus(email: string, phone: string, signal: AbortSignal) {
   const { data, error } = await supabase.rpc("check_applicant_status", {
@@ -208,6 +215,14 @@ export function AdmissionStatusPage() {
                     <div className="space-y-4">
                       {applicantsList.map((app, index) => {
                         const config = getStatusConfig(app.status);
+                        const selection = app.status === "submitted" || app.status === "under_review"
+                          ? admissionSelectionStage(app.status, app.selection_required, app.selection_approved_at)
+                          : null;
+                        const statusLabel = selection === "approved" ? "Lolos seleksi"
+                          : selection === "pending" ? "Menunggu seleksi" : applicantStatusLabels[app.status];
+                        const title = selection ? statusLabel : config.title;
+                        const description = selection === "approved" ? "Pengelola akan menetapkan keputusan penerimaan."
+                          : selection === "pending" ? "Pantau keputusan seleksi di halaman ini." : config.desc;
                         return (
                           <div key={`${app.id}/${app.program_name}/${index}`} className="border border-slate-150 rounded-xl overflow-hidden shadow-sm bg-white">
                             {/* Card header */}
@@ -220,7 +235,7 @@ export function AdmissionStatusPage() {
                                 </div>
                               </div>
                               <span className={`px-2.5 py-1 rounded-full text-xs font-bold border uppercase tracking-wide w-fit ${config.badge}`}>
-                                {applicantStatusLabels[app.status] || app.status}
+                                {statusLabel || app.status}
                               </span>
                             </div>
 
@@ -231,8 +246,8 @@ export function AdmissionStatusPage() {
                                   {config.icon}
                                 </div>
                                 <div className="space-y-1">
-                                  <p className="font-bold text-slate-900 text-sm sm:text-base leading-snug">{config.title}</p>
-                                  <p className="text-xs sm:text-sm leading-relaxed opacity-90">{config.desc}</p>
+                                  <p className="font-bold text-slate-900 text-sm sm:text-base leading-snug">{title}</p>
+                                  <p className="text-xs sm:text-sm leading-relaxed opacity-90">{description}</p>
                                 </div>
                               </div>
                             </div>

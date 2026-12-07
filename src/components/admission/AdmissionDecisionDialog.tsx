@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Clock3, ExternalLink, RotateCcw, XCircle } from "lucide-react";
+import { CheckCircle2, ClipboardCheck, Clock3, ExternalLink, RotateCcw, XCircle } from "lucide-react";
 import { Dialog } from "../ui/dialog";
 import { WizardSteps } from "../ui/wizard-steps";
 import { Button } from "../ui/button";
-import {
-  applicantStatusLabels,
-  type ApplicantStatus,
-} from "../../lib/admission";
+import { applicantStatusLabels } from "../../lib/admission";
 import {
   admissionMutationError,
+  applicationSelectionStage,
   applicationStatus,
   confirmedAdmissionResult,
   type ApplicationRow,
@@ -18,6 +16,13 @@ import type { Batch, ClassGroup, Halaqah } from "../../lib/enrollment";
 import { programSectionPath } from "../../lib/programWorkspace";
 import { supabase } from "../../lib/supabase";
 const actions = [
+  {
+    value: "approve_selection",
+    label: "Luluskan seleksi",
+    description: "Buka tahap keputusan penerimaan untuk pendaftar ini.",
+    icon: ClipboardCheck,
+    tone: "emerald",
+  },
   {
     value: "under_review",
     label: "Mulai review",
@@ -47,6 +52,7 @@ const actions = [
     tone: "rose",
   },
 ] as const;
+type DecisionAction = (typeof actions)[number]["value"];
 export function AdmissionDecisionDialog({
   row,
   initialNotes,
@@ -65,8 +71,9 @@ export function AdmissionDecisionDialog({
   ) => void;
 }) {
   const previous = applicationStatus(row);
+  const selectionPending = applicationSelectionStage(row) === "pending";
   const [step, setStep] = useState(0);
-  const [action, setAction] = useState<ApplicantStatus | "">(previous === "under_review" ? "" : "under_review");
+  const [action, setAction] = useState<DecisionAction | "">(previous === "under_review" ? "" : "under_review");
   const [notes, setNotes] = useState(initialNotes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -137,7 +144,8 @@ export function AdmissionDecisionDialog({
   }, [withPlacement, row.program_id, retry]);
   const canAccept =
     ["submitted", "under_review", "revision_requested"].includes(previous) &&
-    row.programs?.status === "active";
+    row.programs?.status === "active" && !selectionPending;
+  const decisionLabel = action === "approve_selection" ? "Lolos seleksi" : action ? applicantStatusLabels[action] : "";
   const availableClasses = groups.classes.filter((group) => (group.batch_id ?? "") === placement.batch);
   const availableHalaqahs = groups.halaqahs.filter((group) => group.class_id === placement.classId);
   const requiresNotes = action === "revision_requested" || action === "rejected";
@@ -169,19 +177,24 @@ export function AdmissionDecisionDialog({
             p_class_id: placement.classId || null,
             p_halaqah_id: placement.halaqah || null,
           })
-        : supabase.rpc("admin_review_application", {
+        : action === "approve_selection"
+          ? supabase.rpc("admin_approve_admission_selection", common)
+          : supabase.rpc("admin_review_application", {
             ...common,
             p_status: action,
           }));
       if (error) throw error;
       const result = confirmedAdmissionResult(data, accepting);
-      if (result.choice_id !== row.id || result.status !== action)
+      if (result.choice_id !== row.id || result.status !== (action === "approve_selection" ? "under_review" : action)
+        || (action === "approve_selection" && !result.selection_approved_at))
         throw new Error("Server belum mengonfirmasi keputusan yang dipilih.");
       onSaved(
         result,
         accepting
           ? (result.enrollment_action === "unchanged" ? "Pendaftaran diterima. Peserta sudah terdaftar di program." : "Pendaftaran diterima dan peserta terdaftar di program.")
-          : `Keputusan tersimpan. Status pendaftaran ${applicantStatusLabels[action].toLocaleLowerCase("id-ID")}.`,
+          : action === "approve_selection"
+            ? "Seleksi disetujui. Pendaftaran siap untuk keputusan penerimaan."
+            : `Keputusan tersimpan. Status pendaftaran ${decisionLabel.toLocaleLowerCase("id-ID")}.`,
         notes,
       );
     } catch (error) {
@@ -215,7 +228,7 @@ export function AdmissionDecisionDialog({
               role="radiogroup"
               aria-label="Keputusan pendaftaran"
             >
-              {actions.filter((item) => item.value !== previous).map((item) => (
+              {actions.filter((item) => item.value !== previous && (item.value !== "approve_selection" || selectionPending)).map((item) => (
                 <label
                   className={`admission-decision-option admission-tone-${item.tone}`}
                   key={item.value}
@@ -239,6 +252,9 @@ export function AdmissionDecisionDialog({
                 </label>
               ))}
             </div>
+            {selectionPending && (
+              <p className="program-notice">Luluskan tahap seleksi untuk membuka pilihan Terima &amp; daftarkan.</p>
+            )}
             {row.programs?.status !== "active" && (
               <div className="program-notice">
                 <p>Aktifkan program sebelum menerima peserta.</p>
@@ -365,7 +381,7 @@ export function AdmissionDecisionDialog({
             <dl>
               <div>
                 <dt>Keputusan</dt>
-                <dd>{action && applicantStatusLabels[action]}</dd>
+                <dd>{decisionLabel}</dd>
               </div>
               {withPlacement && (
                 <>

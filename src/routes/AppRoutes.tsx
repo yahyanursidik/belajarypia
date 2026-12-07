@@ -182,6 +182,11 @@ const AdmissionPortalPage = lazy(() =>
     default: module.AdmissionPortalPage,
   })),
 );
+const AdmissionCommitmentPage = lazy(() =>
+  import("./public/AdmissionCommitmentPage").then((module) => ({
+    default: module.AdmissionCommitmentPage,
+  })),
+);
 const ProgramDetailPage = lazy(() =>
   import("./public/ProgramDetailPage").then((module) => ({
     default: module.ProgramDetailPage,
@@ -313,7 +318,9 @@ export function AppRoutes() {
         />
         <Route path="/katalog" element={<PublicLayout><ProgramCatalogPage /></PublicLayout>} />
         <Route path="/program" element={<Navigate to="/katalog" replace />} />
-        <Route path="/pendaftaran/:programId" element={<PublicLayout><AdmissionPortalPage /></PublicLayout>} />
+        <Route path="/pendaftaran/:programId" element={<PublicLayout><AdmissionPortalPage /></PublicLayout>}>
+          <Route path="komitmen" element={<AdmissionCommitmentPage />} />
+        </Route>
         <Route path="/cek-status" element={<PublicLayout><AdmissionStatusPage /></PublicLayout>} />
         <Route path="/katalog/:programId" element={<PublicLayout><ProgramDetailPage /></PublicLayout>} />
         <Route path="/dashboard" element={<DashboardRedirect />} />
@@ -515,7 +522,9 @@ export function AppRoutes() {
           <Route path="transkrip/:enrollmentId" element={<ProtectedRoute allowedRoles={["participant", "admin", "super_admin"]}><LearnerTranscriptPage /></ProtectedRoute>} />
           <Route path="profil" element={<LearnerProfilePage />} />
           <Route path="keuangan" element={<ProtectedRoute allowedRoles={["participant", "admin", "super_admin"]}><LearnerFinancePage /></ProtectedRoute>} />
-          <Route path="pendaftaran/:programId" element={<AdmissionPortalPage />} />
+          <Route path="pendaftaran/:programId" element={<AdmissionPortalPage />}>
+            <Route path="komitmen" element={<AdmissionCommitmentPage />} />
+          </Route>
           <Route path="cek-status" element={<AdmissionStatusPage />} />
           <Route path="pengumuman" element={<AnnouncementInboxPage/>}/>
           <Route path="bantuan" element={<LearnerHelpPage />} />
@@ -547,7 +556,9 @@ export function AppRoutes() {
           <Route path="program/:programId/:section" element={<ProgramBuilderPage />} />
           <Route path="board/:lessonId" element={<LessonBoardEditorPage />} />
           <Route path="katalog/:programId" element={<ProgramDetailPage />} />
-          <Route path="pendaftaran/:programId" element={<AdmissionPortalPage />} />
+          <Route path="pendaftaran/:programId" element={<AdmissionPortalPage />}>
+            <Route path="komitmen" element={<AdmissionCommitmentPage />} />
+          </Route>
           <Route path="cek-status" element={<AdmissionStatusPage />} />
           <Route path="audit" element={<SystemAuditPage />} />
           <Route path="helpdesk" element={<SystemHelpdeskPage />} />

@@ -1,4 +1,5 @@
 import type {
+  AdmissionCommitment,
   Applicant,
   ApplicantStatus,
   GroupSettings,
@@ -6,6 +7,7 @@ import type {
   RegistrationFormField,
 } from "./admission.ts";
 import {
+  admissionSelectionStage,
   applicantStatusLabels,
   getRegistrationWindowState,
   normalizeGroupSettings,
@@ -32,12 +34,13 @@ export type ApplicationRow = {
   review_updated_at?: string | null;
   participant_id?: string | null;
   enrollment_id?: string | null;
+  selection_required?: boolean;
+  selection_approved_at?: string | null;
   applicants: Applicant;
   programs: AdmissionProgram | null;
 };
 export type AdmissionForm = RegistrationForm & {
   created_at: string;
-  updated_at?: string;
 };
 export type AdmissionField = Pick<
   RegistrationFormField,
@@ -47,6 +50,7 @@ export type AdmissionField = Pick<
   | "is_required"
   | "options_json"
   | "order_no"
+  | "help_text"
 > & { id?: string };
 export type FormDraft = {
   id: string | null;
@@ -57,10 +61,14 @@ export type FormDraft = {
   registration_open_at: string | null;
   registration_close_at: string | null;
   direct: boolean;
+  selection_required: boolean;
+  selection_instructions: string;
+  commitment_required: boolean;
+  commitment: AdmissionCommitment;
   fields: AdmissionField[];
   group_settings: GroupSettings;
 };
-export const admissionEditorSteps = ["Pengaturan", "Pertanyaan", "Undangan grup", "Tinjau"] as const;
+export const admissionEditorSteps = ["Pengaturan", "Susun formulir", "Undangan grup", "Tinjau"] as const;
 export type AdmissionEditorStep = 0 | 1 | 2 | 3;
 export type GroupBucket = "general_groups" | "ikhwan_groups" | "akhwat_groups";
 export const admissionGroupLabels: Record<GroupBucket, string> = {
@@ -75,7 +83,30 @@ export const admissionFieldLabels: Record<AdmissionField["field_type"], string> 
   phone: "Telepon",
   select: "Pilihan",
   file: "Dokumen atau gambar",
+  checkbox: "Kotak centang",
+  google_drive: "Tautan Google Drive",
 };
+
+export function requiresConfiguredForm(fieldType: AdmissionField["field_type"]) {
+  return fieldType === "checkbox" || fieldType === "google_drive";
+}
+
+export function configuredFormChanges(draft: FormDraft, saved: FormDraft) {
+  if (draft.selection_required !== saved.selection_required ||
+      draft.selection_instructions.trim() !== saved.selection_instructions.trim() ||
+      draft.commitment_required !== saved.commitment_required) return true;
+  if (draft.commitment_required && (
+    draft.commitment.title.trim() !== saved.commitment.title.trim() ||
+    draft.commitment.body.trim() !== saved.commitment.body.trim()
+  )) return true;
+
+  const existing = new Map(saved.fields.map((field) => [field.field_key, field]));
+  return draft.fields.some((field) => {
+    const previous = existing.get(field.field_key);
+    return (requiresConfiguredForm(field.field_type) && field.field_type !== previous?.field_type) ||
+      (!!field.help_text?.trim() && field.help_text.trim() !== (previous?.help_text ?? "").trim());
+  });
+}
 export const admissionPlatformLabels: Record<GroupSettings["platform"], string> = {
   none: "Tanpa grup",
   whatsapp: "WhatsApp",
@@ -106,6 +137,22 @@ export const applicationStatus = (row: ApplicationRow): ApplicantStatus =>
   row.review_status ?? row.applicants.status;
 export const pendingAdmission = (status: ApplicantStatus) =>
   ["submitted", "under_review", "revision_requested"].includes(status);
+export const applicationSelectionStage = (row: ApplicationRow) =>
+  admissionSelectionStage(applicationStatus(row), row.selection_required, row.selection_approved_at);
+export const admissionSelectionFilters = {
+  selection_pending: "Menunggu seleksi",
+  selection_approved: "Lolos seleksi",
+} as const;
+
+function matchesAdmissionStatus(row: ApplicationRow, status: string) {
+  switch (status) {
+    case "all": return true;
+    case "pending": return pendingAdmission(applicationStatus(row));
+    case "selection_pending": return applicationSelectionStage(row) === "pending";
+    case "selection_approved": return applicationSelectionStage(row) === "approved";
+    default: return applicationStatus(row) === status;
+  }
+}
 
 export function admissionDateRange(start: string, end: string) {
   const from = validDateKey(start) ? start : "";
@@ -132,10 +179,7 @@ export function filterApplications(
     (row) =>
       (program === "all" || row.program_id === program) &&
       inWibDateRange(row.created_at, dates.from, dates.to) &&
-      (status === "all" ||
-        (status === "pending"
-          ? pendingAdmission(applicationStatus(row))
-          : applicationStatus(row) === status)) &&
+      matchesAdmissionStatus(row, status) &&
       (!search ||
         (phoneSearch && normalizeWhatsAppNumber(row.applicants.phone)?.includes(phoneSearch)) ||
         [
@@ -245,6 +289,10 @@ export function draftFromForm(
     registration_open_at: form?.registration_open_at ?? null,
     registration_close_at: form?.registration_close_at ?? null,
     direct: program.feature_flags?.use_direct_enrollment === true,
+    selection_required: form?.selection_required === true,
+    selection_instructions: form?.selection_instructions ?? "",
+    commitment_required: !!form?.commitment,
+    commitment: form?.commitment ?? { title: "Komitmen peserta", body: "" },
     fields,
     group_settings: normalizeGroupSettings(form?.group_settings),
   };
@@ -260,6 +308,7 @@ function validateAdmissionSettings(draft: FormDraft, program: AdmissionProgram) 
   if (!draft.title.trim()) return "Judul formulir wajib diisi.";
   if (draft.title.length > 180) return "Judul formulir maksimal 180 karakter.";
   if (draft.description.length > 4000) return "Instruksi formulir maksimal 4.000 karakter.";
+  if (draft.selection_instructions.length > 2000) return "Petunjuk seleksi maksimal 2.000 karakter.";
   if (draft.status === "active" && !draft.direct && program.status !== "active")
     return "Aktifkan program sebelum membuka formulir.";
   const open = draft.registration_open_at
@@ -280,9 +329,16 @@ function validateAdmissionSettings(draft: FormDraft, program: AdmissionProgram) 
 
 function validateAdmissionQuestions(draft: FormDraft) {
   if (draft.fields.length > 100) return "Satu formulir dapat memuat hingga 100 pertanyaan tambahan.";
+  if (draft.commitment_required) {
+    if (!draft.commitment.title.trim() || !draft.commitment.body.trim())
+      return "Isi judul dan isi halaman komitmen.";
+    if (draft.commitment.title.trim().length > 180 || draft.commitment.body.trim().length > 12000)
+      return "Judul komitmen maksimal 180 karakter dan isinya maksimal 12.000 karakter.";
+  }
   const keys = new Set<string>();
   for (const [index, field] of draft.fields.entries()) {
     if (!field.label.trim()) return `Isi judul pertanyaan ${index + 1}.`;
+    if ((field.help_text?.length ?? 0) > 500) return `Petunjuk pertanyaan ${index + 1} maksimal 500 karakter.`;
     if (keys.has(field.field_key)) return "Pertanyaan memiliki kode yang sama.";
     keys.add(field.field_key);
     if (field.field_type === "select") {
@@ -364,6 +420,7 @@ export function confirmedAdmissionResult(
     enrollment_action?: string;
     account_linked?: boolean;
     review_updated_at?: string;
+    selection_approved_at?: string | null;
   };
   if (!value?.choice_id || !value.status)
     throw new Error(

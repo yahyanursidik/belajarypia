@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Papa from "papaparse";
+import { admissionCommitmentPath, googleDriveShareLink } from "../src/lib/admission.ts";
 import {
   admissionCsvRows,
   admissionDateRange,
@@ -14,6 +15,7 @@ import {
   findAdmissionDraftIssue,
   validateAdmissionDraft,
   confirmedAdmissionResult,
+  configuredFormChanges,
   admissionPage,
 } from "../src/lib/admissionWorkspace.ts";
 import { fromWibDateTimeLocal, toWibDateTimeLocal } from "../src/lib/dateRange.ts";
@@ -37,6 +39,40 @@ const application = (id, applicant_id, program_id, review_status) => ({
     status: "accepted",
   },
   programs: program,
+});
+
+test("the form builder validates commitment content and links the saved version", () => {
+  const draft = { ...draftFromForm(null, program, []), commitment_required: true };
+  assert.deepEqual(findAdmissionDraftIssue(draft, program), { step: 1, message: "Isi judul dan isi halaman komitmen." });
+  draft.commitment = { title: "Komitmen belajar", body: "Hadir sesuai jadwal." };
+  assert.equal(validateAdmissionDraft(draft, program), null);
+  const link = new URL(admissionCommitmentPath("/pendaftaran/p1/", {
+    id: "form-1", updated_at: "2026-12-07T10:00:00.000000+00:00",
+  }), "https://example.test");
+  assert.equal(link.pathname, "/pendaftaran/p1/komitmen");
+  assert.equal(link.searchParams.get("v"), "2026-12-07T10:00:00.000000+00:00");
+});
+
+test("ordinary form edits stay usable while new configuration waits for backend readiness", () => {
+  const saved = draftFromForm(null, program, []);
+  const field = { field_key: "motivation", field_type: "textarea", label: "Motivasi", is_required: true, order_no: 0, options_json: null };
+  assert.equal(configuredFormChanges({ ...saved, title: "Judul baru", fields: [field] }, saved), false);
+  assert.equal(configuredFormChanges({ ...saved, selection_required: true }, saved), true);
+  assert.equal(configuredFormChanges({ ...saved, commitment_required: true }, saved), true);
+  assert.equal(configuredFormChanges({ ...saved, fields: [{ ...field, field_type: "google_drive" }] }, saved), true);
+});
+
+test("Drive answers accept shared Drive and Docs URLs and selection filters use application records", () => {
+  const shared = "https://drive.google.com/drive/folders/drive-test";
+  assert.equal(googleDriveShareLink(` ${shared} `), shared);
+  assert.equal(googleDriveShareLink("https://docs.google.com/document/d/test/edit"), "https://docs.google.com/document/d/test/edit");
+  assert.equal(googleDriveShareLink("http://drive.google.com/drive/folders/drive-test"), null);
+  assert.equal(googleDriveShareLink("https://example.test/portfolio"), null);
+  const selection = { ...application("c1", "a1", "p1", "under_review"), selection_required: true };
+  const passed = { ...selection, id: "c2", selection_approved_at: "2026-12-07T10:00:00Z" };
+  const normal = application("c3", "a3", "p1", "submitted");
+  assert.deepEqual(filterApplications([selection, passed, normal], "p1", "selection_pending", ""), [selection]);
+  assert.deepEqual(filterApplications([selection, passed, normal], "p1", "selection_approved", ""), [passed]);
 });
 test("per-program decisions override aggregate applicant state and counts distinguish choices from people", () => {
   const rows = [

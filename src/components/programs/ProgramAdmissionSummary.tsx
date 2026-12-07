@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
+import { admissionCommitmentPath } from "../../lib/admission";
 import { loadProgramAdmissionForms } from "../../lib/admissionData";
 import { admissionWindowLabels, programAdmissionPublication, type AdmissionForm } from "../../lib/admissionWorkspace";
 import { formatWibDateTime } from "../../lib/dateRange";
@@ -45,6 +46,7 @@ export function ProgramAdmissionSummary({ program, settingsPath, invitePath, rev
         <div className="program-overview-detail">
           {publication.form ? <>
             <p className="program-overview-copy">{publication.form.program_id ? publication.form.title : `Formulir umum · ${publication.form.title}`}</p>
+            {publication.form.selection_required && <p className="program-overview-copy">Persetujuan seleksi wajib sebelum penerimaan.</p>}
             {(publication.form.registration_open_at || publication.form.registration_close_at) && <dl className="program-profile-facts">
               <div><dt>Dibuka</dt><dd>{publication.form.registration_open_at ? `${formatWibDateTime(publication.form.registration_open_at)} WIB` : "Tanpa batas awal"}</dd></div>
               <div><dt>Ditutup</dt><dd>{publication.form.registration_close_at ? `${formatWibDateTime(publication.form.registration_close_at)} WIB` : "Tanpa batas akhir"}</dd></div>
@@ -56,6 +58,12 @@ export function ProgramAdmissionSummary({ program, settingsPath, invitePath, rev
           {publication.path && <a className="program-overview-text-link" href={publication.path} target="_blank" rel="noreferrer">
             {publication.form ? "Buka formulir publik" : "Buka katalog"} <ExternalLink size={15} aria-hidden="true" />
           </a>}
+          {publication.path && publication.form?.commitment && (
+            <a className="program-overview-text-link" href={admissionCommitmentPath(publication.path, publication.form)}
+              target="_blank" rel="noopener noreferrer">
+              Buka komitmen program <ExternalLink size={15} aria-hidden="true" />
+            </a>
+          )}
         </div>
       )}
       <footer className="program-workspace-actions">

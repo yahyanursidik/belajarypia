@@ -3323,6 +3323,71 @@ dialog.app-shell__mobile-panel::backdrop { background: #14251e80; }
 .admission-editor-stack, .admission-group-bucket { display:grid; gap:14px; min-width:0; }
 .admission-editor-fieldset { display:grid; gap:10px; min-width:0; }
 .admission-editor-fieldset legend { margin-bottom:8px; font-size:.875rem; font-weight:650; }
+.admission-long-field { display:grid; gap:6px; min-width:0; font-size:.875rem; font-weight:600; }
+.admission-question-add { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:10px; }
+.admission-question-add button { min-height:44px; }
+.admission-form-toggle {
+  display:flex;
+  align-items:flex-start;
+  gap:12px;
+  min-height:44px;
+  padding:12px;
+  border:1px solid hsl(var(--border));
+  border-radius:10px;
+  background:hsl(var(--card));
+  font-size:.875rem;
+  line-height:1.45;
+  cursor:pointer;
+}
+.admission-form-toggle input { flex:none; width:18px; height:18px; margin-top:2px; accent-color:hsl(var(--primary)); }
+.admission-form-toggle span { min-width:0; overflow-wrap:anywhere; }
+.admission-form-toggle small { display:block; margin-top:4px; color:hsl(var(--muted-foreground)); font-size:.8125rem; }
+.admission-form-toggle:has(input:checked) { border-color:hsl(var(--primary)/.55); background:hsl(var(--primary)/.06); }
+.admission-form-toggle:has(input:focus-visible), .admission-commitment-preview summary:focus-visible {
+  outline:2px solid hsl(var(--ring));
+  outline-offset:2px;
+}
+.admission-commitment-editor { padding:14px; border:1px solid hsl(var(--border)); border-radius:12px; background:hsl(var(--muted)/.35); }
+.admission-commitment-editor legend { padding-inline:6px; }
+.admission-commitment-link { min-height:44px; max-width:100%; min-width:0; width:fit-content; height:auto; padding-block:10px; white-space:normal; text-align:left; overflow-wrap:anywhere; }
+.admission-commitment-link svg { flex:none; }
+.admission-commitment-preview summary { cursor:pointer; font-weight:650; overflow-wrap:anywhere; padding-block:6px; }
+.admission-commitment-preview summary svg { display:inline-block; margin-right:4px; vertical-align:-3px; }
+.admission-commitment-preview > p { margin-top:8px; }
+.admission-public-question { display:grid; gap:6px; min-width:0; overflow-wrap:anywhere; }
+.admission-selection-panel {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  gap:10px;
+  padding:14px;
+  border:1px solid hsl(var(--primary)/.25);
+  border-radius:12px;
+  background:hsl(var(--primary)/.065);
+  font-size:.875rem;
+  line-height:1.5;
+}
+.admission-selection-panel > svg { color:hsl(var(--primary)); }
+.admission-selection-panel :is(h2,h4,strong) { font-weight:650; }
+.admission-selection-panel p { margin-top:4px; overflow-wrap:anywhere; }
+.admission-agreement { display:grid; gap:5px; background:hsl(var(--primary)/.045); }
+.admission-agreement h4 { display:flex; align-items:center; gap:8px; margin:0; }
+.admission-agreement strong { font-size:.875rem; overflow-wrap:anywhere; }
+.admission-commitment-page { display:grid; gap:14px; max-width:780px; margin-inline:auto; padding:clamp(14px,4vw,36px) 14px 40px; }
+.admission-commitment-page > a { justify-self:start; }
+.admission-commitment-document { min-width:0; border:1px solid hsl(var(--border)); border-radius:16px; background:hsl(var(--card)); }
+.admission-commitment-document header {
+  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:12px;
+  padding:clamp(16px,4vw,28px);
+  border-bottom:1px solid hsl(var(--border));
+  background:hsl(var(--primary)/.05);
+  border-radius:16px 16px 0 0;
+}
+.admission-document-icon { display:grid; place-items:center; width:42px; height:42px; border-radius:10px; background:hsl(var(--primary)/.12); color:hsl(var(--primary)); }
+.admission-commitment-document header p { color:hsl(var(--muted-foreground)); font-size:.875rem; }
+.admission-commitment-document h1 { font-size:clamp(1.375rem,4vw,2rem); font-weight:700; line-height:1.2; margin-top:4px; overflow-wrap:anywhere; }
+.admission-commitment-body { display:grid; gap:16px; padding:clamp(16px,4vw,28px); font-size:.9375rem; line-height:1.65; }
+.admission-commitment-body :is(a,button) { min-height:44px; justify-self:start; }
+.admission-commitment-copy { white-space:pre-wrap; overflow-wrap:anywhere; }
 .admission-editor-fieldset .admission-form-grid-fields > label, .admission-form-editor .admission-form-grid-fields > label { font-size:.875rem; }
 .admission-schedule, .admission-group-bucket { padding-top:12px; border-top:1px solid hsl(var(--border)); }
 .admission-schedule legend { padding-right:8px; }
@@ -3414,6 +3479,8 @@ dialog.app-shell__mobile-panel::backdrop { background: #14251e80; }
  .admission-applicant-heading h3 { font-size:18px; }
  .admission-form-editor .wizard-steps--interactive { grid-template-columns:repeat(2,minmax(0,1fr)); }
  .admission-form-editor .wizard-steps--interactive strong { font-size:.8125rem; }
+ .admission-question-add { grid-template-columns:minmax(0,1fr); }
+ .admission-commitment-editor { padding:10px; }
  .admission-form-editor :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea) { font-size:16px; }
  .admission-form-editor :is(.program-workspace-actions,.admission-step-actions,.admission-editor-status,.admission-group-foot) :is(button,a) { min-height:44px; }
  .admission-editor-footer span { order:3; width:100%; margin:0; text-align:center; }

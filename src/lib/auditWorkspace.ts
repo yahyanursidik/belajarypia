@@ -64,6 +64,7 @@ const actions: Record<string, string> = {
   "guardian.unlink": "Relasi wali dilepas",
   "enrollment.placement": "Penempatan diubah",
   "admission.review": "Pendaftaran ditinjau",
+  "admission.selection.approve": "Seleksi pendaftar disetujui",
   "admission.accept": "Pendaftar diterima",
   "admission.form.save": "Formulir disimpan",
   "content.reviewed": "Materi ditinjau",
