@@ -614,7 +614,7 @@ export function AdmissionPortalPage() {
 
             {pretestAccess && <section className="pretest-success-panel" aria-labelledby="admission-pretest-next">
               <h3 id="admission-pretest-next">Kerjakan pre-test</h3>
-              <p>{pretestAccess.key ? "Simpan tautan pribadi agar bisa melanjutkan dari perangkat lain." : "Gunakan akun pendaftaran ini untuk melanjutkan pre-test atau melihat hasil."}</p>
+              <p>{pretestAccess.key ? "Salin dan simpan tautan pribadi untuk membuka kembali pre-test jika tab tertutup." : "Gunakan akun pendaftaran ini untuk melanjutkan pre-test atau melihat hasil."}</p>
               <Button asChild className="min-h-11"><Link to={pretestPath(program.id, pretestAccess.choiceId, pretestAccess.key)}>Buka pre-test</Link></Button>
               {pretestAccess.key && <PretestReceiptLink path={pretestPath(program.id, pretestAccess.choiceId, pretestAccess.key)} />}
             </section>}
@@ -762,6 +762,8 @@ export function AdmissionPortalPage() {
                 <p className="text-slate-500 text-sm max-w-md mx-auto leading-relaxed">
                   {existingAppStatus === "revision_requested"
                     ? "Periksa WhatsApp atau email yang digunakan saat mendaftar untuk petunjuk perbaikan dari pengelola."
+                    : existingAppStatus === "accepted_next"
+                      ? "Tempat Anda untuk sesi berikutnya sudah tercatat. Panitia akan menghubungi Anda saat jadwal tersedia."
                     : "Pendaftaran Anda sudah tercatat untuk program ini."}
                 </p>
               </div>

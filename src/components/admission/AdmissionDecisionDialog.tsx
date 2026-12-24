@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, ClipboardCheck, Clock3, ExternalLink, RotateCcw, XCircle } from "lucide-react";
+import { CalendarClock, CheckCircle2, ClipboardCheck, Clock3, ExternalLink, RotateCcw, XCircle } from "lucide-react";
 import { Dialog } from "../ui/dialog";
 import { WizardSteps } from "../ui/wizard-steps";
 import { Button } from "../ui/button";
@@ -15,7 +15,7 @@ import {
 import type { Batch, ClassGroup, Halaqah } from "../../lib/enrollment";
 import { programSectionPath } from "../../lib/programWorkspace";
 import { supabase } from "../../lib/supabase";
-import { pretestBlocksAdmission } from "../../lib/admissionPretest";
+import { pretestBlocksAdmission, pretestScore, pretestStatusLabels } from "../../lib/admissionPretest";
 const actions = [
   {
     value: "approve_selection",
@@ -46,6 +46,13 @@ const actions = [
     tone: "emerald",
   },
   {
+    value: "accepted_next",
+    label: "Terima untuk sesi berikutnya",
+    description: "Catat penerimaan tanpa mendaftarkan peserta ke kelas saat ini.",
+    icon: CalendarClock,
+    tone: "blue",
+  },
+  {
     value: "rejected",
     label: "Tolak pendaftaran",
     description: "Tutup pengajuan dengan catatan internal.",
@@ -73,10 +80,14 @@ export function AdmissionDecisionDialog({
 }) {
   const previous = applicationStatus(row);
   const selectionPending = applicationSelectionStage(row) === "pending";
-  const pretestBlocked = pretestBlocksAdmission(row.admission_pretest_assignments);
+  const test = row.admission_pretest_assignments;
+  const pretestBlocked = pretestBlocksAdmission(test);
+  const reserved = previous === "accepted_next";
   const [step, setStep] = useState(0);
-  const [action, setAction] = useState<DecisionAction | "">(previous === "under_review" ? "" : "under_review");
+  const [action, setAction] = useState<DecisionAction | "">(previous === "under_review" || reserved || (test && previous !== "rejected") ? "" : "under_review");
   const [notes, setNotes] = useState(initialNotes);
+  const notesInput = useRef<HTMLTextAreaElement>(null);
+  const [missingNotes, setMissingNotes] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -145,9 +156,17 @@ export function AdmissionDecisionDialog({
     return () => controller.abort();
   }, [withPlacement, row.program_id, retry]);
   const canAccept =
-    ["submitted", "under_review", "revision_requested"].includes(previous) &&
+    ["submitted", "under_review", "revision_requested", "accepted_next"].includes(previous) &&
     row.programs?.status === "active" && !selectionPending && !pretestBlocked;
   const decisionLabel = action === "approve_selection" ? "Lolos seleksi" : action ? applicantStatusLabels[action] : "";
+  const options = actions.filter(({ value }) => {
+    if (previous === "rejected") return value === "under_review";
+    if (reserved) return value === "accepted" || value === "under_review";
+    if (value === "accepted_next") return !!test;
+    if (value === "approve_selection") return selectionPending;
+    return value !== previous;
+  });
+  const groupReminder = !!test && action === "rejected";
   const availableClasses = groups.classes.filter((group) => (group.batch_id ?? "") === placement.batch);
   const availableHalaqahs = groups.halaqahs.filter((group) => group.class_id === placement.classId);
   const requiresNotes = action === "revision_requested" || action === "rejected";
@@ -155,7 +174,9 @@ export function AdmissionDecisionDialog({
     setError("");
     if (!action) return;
     if (requiresNotes && !notes.trim()) {
-      setError("Catatan keputusan wajib diisi.");
+      setMissingNotes(true);
+      notesInput.current?.focus();
+      notesInput.current?.scrollIntoView({ block: "center" });
       return;
     }
     if (withPlacement && step === 1 && (loading || placementError)) return;
@@ -173,7 +194,7 @@ export function AdmissionDecisionDialog({
         p_expected_updated_at: row.review_updated_at ?? null,
       };
       const { data, error } = await (accepting
-        ? supabase.rpc("admin_accept_application", {
+        ? supabase.rpc(reserved ? "admin_activate_next_session" : "admin_accept_application", {
             ...common,
             p_batch_id: placement.batch || null,
             p_class_id: placement.classId || null,
@@ -196,6 +217,8 @@ export function AdmissionDecisionDialog({
           ? (result.enrollment_action === "unchanged" ? "Pendaftaran diterima. Peserta sudah terdaftar di program." : "Pendaftaran diterima dan peserta terdaftar di program.")
           : action === "approve_selection"
             ? "Seleksi disetujui. Pendaftaran siap untuk keputusan penerimaan."
+            : action === "accepted_next"
+              ? "Diterima untuk sesi berikutnya. Penempatan kelas dapat diproses saat sesi dibuka."
             : `Keputusan tersimpan. Status pendaftaran ${decisionLabel.toLocaleLowerCase("id-ID")}.`,
         notes,
       );
@@ -216,6 +239,7 @@ export function AdmissionDecisionDialog({
       <p className="admission-choice-summary">
         {row.applicants.full_name}
         <span>{row.programs?.name}</span>
+        {test && <span>Pre-test · {pretestStatusLabels[test.status]}{test.score !== null && ` · ${pretestScore(test.score)}`}</span>}
       </p>
       {error && (
         <p className="program-error" role="alert">
@@ -230,7 +254,7 @@ export function AdmissionDecisionDialog({
               role="radiogroup"
               aria-label="Keputusan pendaftaran"
             >
-              {actions.filter((item) => item.value !== previous && (item.value !== "approve_selection" || selectionPending)).map((item) => (
+              {options.map((item) => (
                 <label
                   className={`admission-decision-option admission-tone-${item.tone}`}
                   key={item.value}
@@ -240,23 +264,28 @@ export function AdmissionDecisionDialog({
                     name="admission-decision"
                     checked={action === item.value}
                     disabled={
-                      (previous === "rejected" &&
-                        item.value !== "under_review") ||
                       (item.value === "approve_selection" && pretestBlocked) ||
+                      (item.value === "accepted_next" && (!canAccept || test?.score == null)) ||
                       (item.value === "accepted" && !canAccept)
                     }
-                    onChange={() => setAction(item.value)}
+                    onChange={() => { setAction(item.value); setMissingNotes(false); }}
                   />
                   <item.icon size={20} aria-hidden="true" />
                   <span>
-                    <strong>{item.value === "under_review" && previous !== "submitted" ? "Lanjutkan review" : item.label}</strong>
-                    <small>{item.description}</small>
+                    <strong>{item.value === "under_review" && previous !== "submitted" ? "Buka kembali review"
+                      : item.value === "accepted" && reserved ? "Aktifkan penerimaan"
+                      : item.value === "accepted" && test ? "Terima untuk sesi ini"
+                      : item.value === "rejected" && test ? "Tolak untuk sesi ini" : item.label}</strong>
+                    <small>{item.value === "rejected" && test ? "Panitia akan memasukkan pendaftar ke rombongan belajar pada sesi berikutnya."
+                      : item.value === "under_review" && reserved ? "Batalkan keputusan sesi berikutnya dan tinjau ulang pengajuan."
+                      : item.description}</small>
                   </span>
                 </label>
               ))}
             </div>
-            {pretestBlocked ? <p className="program-notice">Pendaftar harus memenuhi nilai minimum pre-test sebelum dapat diterima. Lihat status pada bagian Pre-test.</p> : selectionPending && (
-              <p className="program-notice">Luluskan tahap seleksi untuk membuka pilihan Terima &amp; daftarkan.</p>
+            {test && test.score === null ? <p className="program-notice">Tunggu pre-test dikirim sebelum menerima untuk sesi berikutnya.{pretestBlocked && " Untuk seleksi, nilai minimum juga wajib terpenuhi."}</p>
+              : pretestBlocked ? <p className="program-notice">Pendaftar harus memenuhi nilai minimum pre-test sebelum dapat diterima. Lihat status pada bagian Pre-test.</p> : selectionPending && (
+              <p className="program-notice">Luluskan tahap seleksi untuk membuka pilihan penerimaan.</p>
             )}
             {row.programs?.status !== "active" && (
               <div className="program-notice">
@@ -271,12 +300,17 @@ export function AdmissionDecisionDialog({
               {requiresNotes ? "(wajib)" : "(opsional)"}
               <textarea
                 className="field-control min-h-24"
+                ref={notesInput}
+                required={requiresNotes}
+                aria-invalid={missingNotes}
+                aria-describedby={missingNotes ? "admission-notes-error" : undefined}
                 maxLength={4000}
                 value={notes}
-                onChange={(event) => setNotes(event.target.value)}
+                onChange={(event) => { setNotes(event.target.value); setMissingNotes(false); }}
                 placeholder="Catatan internal untuk pengelola…"
               />
             </label>
+            {missingNotes && <p id="admission-notes-error" className="program-error" role="alert">Catatan keputusan wajib diisi.</p>}
             <p className="text-xs text-muted-foreground">
               Pendaftar dapat melihat status pengajuan. Catatan hanya terlihat oleh pengelola.
             </p>
@@ -424,6 +458,14 @@ export function AdmissionDecisionDialog({
                 Penempatan ini berlaku untuk pendaftaran baru ke program.
               </p>
             )}
+            {(action === "accepted_next" || groupReminder) && (
+              <p className="program-notice mt-3">
+                {groupReminder ? "Pendaftar belum diterima pada sesi ini dan akan dimasukkan ke rombongan belajar sesi berikutnya."
+                  : "Pendaftar diterima untuk sesi berikutnya. Aktifkan penerimaan saat kelas siap."}
+                {" "}Nama akan muncul di filter Rombel sesi berikutnya. WhatsApp belum dikirim.
+              </p>
+            )}
+            {reserved && action === "under_review" && <p className="program-notice">Keputusan diterima untuk sesi berikutnya akan dibatalkan.</p>}
           </section>
         )}
         <div className="wizard-footer">

@@ -30,6 +30,8 @@ export type CandidatePretest = PublicPretest & PretestSummary & {
   can_work: boolean;
   attempt_no: number;
   updated_at: string;
+  draft_index?: number | null;
+  sync_token?: string | null;
   submitted?: boolean;
   result_mode?: PretestResultMode;
   report?: PretestCandidateReport | null;

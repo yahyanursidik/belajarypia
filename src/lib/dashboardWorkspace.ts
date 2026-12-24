@@ -47,6 +47,7 @@ export type DashboardData = {
     | "under_review"
     | "revision_requested"
     | "accepted"
+    | "accepted_next"
     | "rejected",
     number
   >;
@@ -140,6 +141,7 @@ export const dashboardAdmissionLabels = {
   under_review: "Ditinjau",
   revision_requested: "Perlu revisi",
   accepted: "Diterima",
+  accepted_next: "Diterima sesi berikutnya",
   rejected: "Ditolak",
 } as const;
 export function dashboardHref(

@@ -107,7 +107,7 @@ export function AdmissionStatusPage() {
     }
   };
 
-  const getStatusConfig = (status: string) => {
+  const getStatusConfig = (status: string, hasPretest: boolean) => {
     switch (status) {
       case 'accepted': 
         return {
@@ -115,7 +115,15 @@ export function AdmissionStatusPage() {
           badge: 'bg-emerald-100 text-emerald-800 border-emerald-300',
           icon: <CheckCircle className="h-5 w-5 text-emerald-600" />,
           title: 'Selamat! Pendaftaran Anda Diterima',
-          desc: 'Pendaftaran Anda telah disetujui. Tim admin akan segera menghubungi Anda untuk petunjuk pembagian kelas dan perkuliahan.'
+          desc: 'Selamat bergabung! Panitia akan menghubungi Anda untuk menyampaikan jadwal dan pembagian kelas.'
+        };
+      case 'accepted_next':
+        return {
+          bg: 'bg-sky-50 text-sky-800 border-sky-200',
+          badge: 'bg-sky-100 text-sky-800 border-sky-300',
+          icon: <Clock className="h-5 w-5 text-sky-700" />,
+          title: 'Tempat Anda sudah tercatat untuk sesi berikutnya',
+          desc: 'Anda tidak perlu mendaftar ulang. Panitia akan menghubungi Anda setelah jadwal dan pembagian rombongan belajar siap.'
         };
       case 'rejected': 
         return {
@@ -123,7 +131,9 @@ export function AdmissionStatusPage() {
           badge: 'bg-rose-100 text-rose-800 border-rose-300',
           icon: <XCircle className="h-5 w-5 text-rose-600" />,
           title: 'Mohon Maaf, Pendaftaran Belum Diterima',
-          desc: 'Pendaftaran Anda belum dapat disetujui pada periode ini. Tetap semangat dan silakan ikuti pendaftaran di gelombang berikutnya.'
+          desc: hasPretest
+            ? 'Terima kasih atas kesungguhan Anda. Insyaallah, panitia akan memasukkan Anda ke rombongan belajar pada sesi program berikutnya dan mengabari Anda saat jadwalnya tersedia.'
+            : 'Pendaftaran Anda belum dapat disetujui pada periode ini. Tetap semangat dan silakan ikuti pendaftaran di gelombang berikutnya.'
         };
       case 'revision_requested': 
         return {
@@ -218,7 +228,9 @@ export function AdmissionStatusPage() {
                     
                     <div className="space-y-4">
                       {applicantsList.map((app, index) => {
-                        const config = getStatusConfig(app.status);
+                        const config = getStatusConfig(app.status, !!app.pretest_progress);
+                        const showPretest = app.pretest_progress === "submitted" ||
+                          (app.pretest_progress === "pending" && !["rejected", "accepted_next", "accepted"].includes(app.status));
                         const selection = app.status === "submitted" || app.status === "under_review"
                           ? admissionSelectionStage(app.status, app.selection_required, app.selection_approved_at)
                           : null;
@@ -254,11 +266,12 @@ export function AdmissionStatusPage() {
                                   <p className="text-xs sm:text-sm leading-relaxed opacity-90">{description}</p>
                                 </div>
                               </div>
-                              {app.pretest_progress && app.program_id && app.choice_id && (
+                              {showPretest && app.program_id && app.choice_id && (
                                 <div className="pretest-profile-summary mt-3">
                                   <div>
                                     <h4>Pre-test</h4>
                                     <p>{app.pretest_progress === "submitted" ? "Jawaban sudah dikirim" : "Jawaban belum dikirim"}</p>
+                                    {app.pretest_progress === "pending" && <p>Untuk melanjutkan draf, gunakan akun atau tautan pribadi di browser dan perangkat yang sama.</p>}
                                   </div>
                                   <Button size="sm" variant="outline" asChild>
                                     <Link to={pretestPath(app.program_id, app.choice_id)}>{app.pretest_progress === "submitted" ? "Buka ringkasan pre-test" : "Buka pre-test"}</Link>

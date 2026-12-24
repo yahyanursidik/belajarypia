@@ -32,6 +32,8 @@ async function fixture(t) {
     "../supabase/migrations/202612070002_admission_pretests.sql",
     "../supabase/migrations/202612070003_admission_pretest_results.sql",
     "../supabase/migrations/202612070004_admission_pretest_question_capacity.sql",
+    "../supabase/migrations/202612110001_admission_pretest_autosave.sql",
+    "../supabase/migrations/202612110002_admission_next_session.sql",
   ])
     await db.exec(await readFile(new URL(file, import.meta.url), "utf8"));
   await db.query(
@@ -596,6 +598,81 @@ test("guest receipt scopes private pre-test work and the server grades exactly o
   assert.equal((await db.query("select count(*)::int as total from admission_pretest_attempts")).rows[0].total, 1);
 });
 
+test("autosave keeps the exact cursor, protects answers and gives background sync one write only", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db);
+  await publishPretest(db);
+  await setActor(db, "", "");
+  const { pretest_choice_id: entry } = await submitWithPretest(db, form, "sync@example.test", guestKey);
+  await db.exec("set role anon");
+  const open = () => candidatePretest(db, entry, guestKey, "view", { background_sync: true });
+  const initial = await open();
+  assert.equal(initial.draft_index, null);
+  assert.ok(initial.sync_token);
+  assert.equal((await open()).sync_token, initial.sync_token);
+  const first = { index: 1, answers: { 1: 0 }, background_sync: true };
+  const save = (body, at = initial.updated_at) => candidatePretest(db, entry, guestKey, "autosave", body, at);
+  for (const index of [-1, "1", 2, 0.7, null]) await assert.rejects(() => save({ ...first, index }), /Nomor soal/);
+  await assert.rejects(() => save({ ...first, answers: { 1: 3 } }), /pilihan jawaban/);
+  const saved = await save(first);
+  assert.notEqual(saved.sync_token, initial.sync_token);
+  assert.equal(saved.questions, undefined);
+  assert.equal(saved.draft_index, 1);
+  assert.equal((await open()).draft_index, 1);
+  await assert.rejects(() => save(first), /sudah berubah/);
+  await assert.rejects(() => save({ ...first, answers: {} }, saved.updated_at), /tidak boleh hilang/);
+  const next = { index: 0, answers: { 1: 1, 0: 0 }, background_sync: true };
+  const sync = (token, at = saved.updated_at) => candidatePretest(db, entry, token, "sync", next, at);
+  assert.equal(await sync(initial.sync_token), null);
+  assert.equal(await sync(guestKey), null);
+  for (const action of ["view", "save", "autosave", "submit"]) {
+    assert.equal(await candidatePretest(db, entry, saved.sync_token, action, next.answers, saved.updated_at), null);
+  }
+  await assert.rejects(() => sync(saved.sync_token, initial.updated_at), /sudah berubah/);
+  assert.deepEqual(await sync(saved.sync_token), { saved: true });
+  const current = await open();
+  assert.equal(current.draft_index, 0);
+  assert.equal(current.status, "in_progress");
+  assert.deepEqual(current.answers, next.answers);
+  assert.equal(await sync(saved.sync_token, current.updated_at), null);
+  const done = await candidatePretest(db, entry, guestKey, "submit", next.answers, current.updated_at);
+  assert.equal(done.submitted, true);
+  assert.equal(done.sync_token, null);
+  assert.equal(done.draft_index, null);
+  assert.equal(await sync(current.sync_token, done.updated_at), null);
+  assert.equal((await open()).sync_token, null);
+});
+
+test("background autosave respects link replacement, expiry, active owners and column permissions", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db);
+  await publishPretest(db);
+  await db.query("update applicant_program_choices set review_status='rejected' where id=$1", [choice]);
+  await setActor(db, "", "");
+  const { pretest_choice_id: guest } = await submitWithPretest(db, form, "revoked@example.test", guestKey);
+  const { pretest_choice_id: own } = await submitWithPretest(db, form, "learner@example.test", null, account);
+  const request = { background_sync: true };
+  const sync = (draft, at = draft.updated_at) => candidatePretest(db, draft.choice_id, draft.sync_token, "sync",
+    { index: 1, answers: { 0: 1 } }, at);
+  const first = await candidatePretest(db, guest, guestKey, "view", request);
+  await setActor(db);
+  const renewed = await managePretest(db, guest, "receipt", first.updated_at, null, receiptHash("b".repeat(64)));
+  assert.equal(await sync(first, renewed.updated_at), null);
+  const second = await candidatePretest(db, guest, "b".repeat(64), "view", request);
+  await db.query("update admission_pretest_assignments set draft_sync=jsonb_set(draft_sync,'{expires_at}',to_jsonb(now() - interval '1 hour')) where choice_id=$1", [guest]);
+  assert.equal(await sync(second), null);
+  await db.exec("set role authenticated");
+  await assert.rejects(() => db.query("select draft_sync, draft_index from admission_pretest_assignments"), /permission denied/);
+  await db.exec("reset role");
+  await setActor(db, account, "participant");
+  const owned = await candidatePretest(db, own, null, "view", request);
+  await setActor(db, "");
+  await db.query("update profiles set status='inactive' where id=$1", [account]);
+  assert.equal(await sync(owned), null);
+  await db.query("update profiles set status='active' where id=$1", [account]);
+  assert.deepEqual(await sync(owned), { saved: true });
+});
+
 test("pre-test report is available for prior submissions and exposes only weighted topic totals", async (t) => {
   const db = await fixture(t);
   const form = await saveForm(db);
@@ -731,8 +808,13 @@ test("pre-tests can publish and grade 80, 200, and more questions without a fixe
     }
     const saved = await candidatePretest(db, entry, key, "save", answers, initial.updated_at);
     assert.equal(Object.keys(saved.answers).length, total);
-    assert.deepEqual((await candidatePretest(db, entry, key)).answers, answers);
-    const result = await candidatePretest(db, entry, key, "submit", answers, saved.updated_at);
+    const last = await candidatePretest(db, entry, key, "autosave", {
+      index: total - 1, answers, background_sync: true,
+    }, saved.updated_at);
+    const resumed = await candidatePretest(db, entry, key);
+    assert.equal(resumed.draft_index, total - 1);
+    assert.deepEqual(resumed.answers, answers);
+    const result = await candidatePretest(db, entry, key, "submit", answers, last.updated_at);
     assert.equal(result.score, 75);
     assert.equal(result.status, "passed");
     assert.equal(result.answers, null);
@@ -784,4 +866,84 @@ test("selection mode gates acceptance without a separate manual selection stage"
   await setActor(db);
   await assert.rejects(() => db.query("select admin_accept_application($1,null,'submitted',null)", [entry]), /memenuhi nilai minimum/);
   assert.equal((await db.query("select count(*)::int as total from enrollments")).rows[0].total, 0);
+});
+
+test("a next-session place is restricted to eligible pre-tests, visible and activated atomically", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db, null, null, { ...payload, selection_required: true });
+  await publishPretest(db);
+  await assert.rejects(() => review(db, "accepted_next"), /hanya untuk pendaftaran/);
+  await db.query("update applicant_program_choices set review_status='rejected' where id=$1", [choice]);
+  await setActor(db, "", "");
+  const email = "learner@example.test";
+  const { pretest_choice_id: entry } = await submitWithPretest(db, form, email, null, account);
+  const decide = async (status, at = null, previous = "submitted") => (
+    await db.query("select admin_review_application($1,$2,'Catatan panitia',$3,$4) as result", [entry, status, previous, at])
+  ).rows[0].result;
+  await setActor(db);
+  await assert.rejects(() => decide("accepted_next"), /mengirim pre-test/);
+  await setActor(db, account, "participant");
+  const test = await candidatePretest(db, entry);
+  await candidatePretest(db, entry, null, "submit", { 0: 0, 1: 1 }, test.updated_at);
+  await assert.rejects(() => decide("accepted_next"), /administrator/);
+  await setActor(db, actor, "admin", otherProgram);
+  await assert.rejects(() => decide("accepted_next"), /cakupan/);
+  await setActor(db);
+  await assert.rejects(() => decide("accepted_next"), /Luluskan/);
+  const approved = (await db.query("select admin_approve_admission_selection($1,'ok','submitted',null) r", [entry])).rows[0].r;
+  await db.query("update programs set status='archived' where id=$1", [program]);
+  await assert.rejects(() => decide("accepted_next", approved.review_updated_at, "under_review"), /belum aktif/);
+  await db.query("update programs set status='active' where id=$1", [program]);
+  const reserved = await decide("accepted_next", approved.review_updated_at, "under_review");
+  assert.equal(reserved.status, "accepted_next");
+  assert.equal(reserved.enrollment_id, null);
+  assert.equal(reserved.participant_id, null);
+  await assert.rejects(() => decide("accepted_next", approved.review_updated_at, "under_review"), /sudah berubah/);
+  await assert.rejects(() => decide("rejected", reserved.review_updated_at, "accepted_next"), /Buka kembali/);
+  const status = (await db.query("select * from check_applicant_status($1,'081234567890') where choice_id=$2", [email, entry])).rows[0];
+  assert.equal(status.status, "accepted_next");
+  assert.equal(status.notes, undefined);
+  await setActor(db, account, "participant");
+  const check = (await db.query("select * from check_user_program_registration($1,$2,$3)", [account,email,program])).rows[0];
+  assert.equal(check.application_status, "accepted_next");
+  assert.equal(check.already_enrolled, false);
+  assert.equal(check.already_applied, true);
+  await setActor(db, "", "");
+  await assert.rejects(() => submitWithPretest(db, form, email, null, account), /sudah tercatat/);
+  const activate = () => db.query("select admin_activate_next_session($1,'siap','accepted_next',$2,$3,$4,null) r",
+    [entry, reserved.review_updated_at, batch, group]);
+  await db.exec("set role anon");
+  await assert.rejects(activate, /permission denied/);
+  await db.exec("reset role");
+  await setActor(db);
+  await db.query("insert into batches(id,program_id) values($1,$2)", [batch,program]);
+  await db.query("insert into classes(id,program_id,batch_id,capacity) values($1,$2,$3,0)", [group,program,batch]);
+  await assert.rejects(activate, /Kapasitas kelas/);
+  assert.equal((await db.query("select review_status from applicant_program_choices where id=$1", [entry])).rows[0].review_status, "accepted_next");
+  assert.equal((await db.query("select id from enrollments")).rows.length, 0);
+  await db.query("update classes set capacity=5 where id=$1", [group]);
+  await db.exec("set role authenticated");
+  const result = (await activate()).rows[0].r;
+  assert.equal(result.status, "accepted");
+  assert.ok(result.enrollment_id);
+  await assert.rejects(activate, /sudah berubah/);
+  await db.exec("reset role");
+  assert.equal((await db.query("select class_id from enrollments")).rows[0].class_id, group);
+  assert.equal((await db.query("select id from audit_logs where details->>'status'='accepted_next'")).rows.length, 1);
+});
+
+test("reserving a later session cannot bypass a selection score, while rejection can be reopened", async (t) => {
+  const db = await fixture(t);
+  const form = await saveForm(db);
+  await publishPretest(db);
+  await setActor(db, "", "");
+  const { pretest_choice_id: entry } = await submitWithPretest(db, form, "followup@example.test", guestKey);
+  const test = await candidatePretest(db, entry, guestKey);
+  await candidatePretest(db, entry, guestKey, "submit", { 0: 1, 1: 0 }, test.updated_at);
+  await setActor(db);
+  await assert.rejects(() => db.query("select admin_review_application($1,'accepted_next',null,'submitted',null)", [entry]), /nilai minimum/);
+  const rejected = (await db.query("select admin_review_application($1,'rejected','Pertimbangan','submitted',null) r", [entry])).rows[0].r;
+  const reopened = (await db.query("select admin_review_application($1,'under_review',null,'rejected',$2) r", [entry,rejected.review_updated_at])).rows[0].r;
+  assert.equal(reopened.status, "under_review");
+  assert.equal(reopened.enrollment_id, null);
 });

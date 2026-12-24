@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, ClipboardList } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAuthSession } from "../../app/providers/authSessionContext";
@@ -6,30 +6,18 @@ import { PretestCandidateResult } from "../../components/admission/PretestCandid
 import { PretestQuestion } from "../../components/admission/PretestQuestion";
 import { PretestQuestionPages } from "../../components/admission/PretestQuestionPages";
 import { PretestReceiptLink } from "../../components/admission/PretestReceiptLink";
+import { PretestSaveStatus } from "../../components/admission/PretestSaveStatus";
+import { usePretestConnectivity, usePretestSession } from "../../hooks/usePretestSession";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
 import {
-  getPretestReceipt, pretestKeyPattern, pretestPath, pretestPurposeLabels, pretestQuestionRange, pretestWasSubmitted,
-  savePretestReceipt, type CandidatePretest, type PretestAnswerMap,
+  getPretestReceipt, pretestKeyPattern, pretestPath, pretestPurposeLabels, pretestQuestionRange,
+  savePretestReceipt,
 } from "../../lib/admissionPretest";
-import { admissionMutationError } from "../../lib/admissionWorkspace";
-import { supabase } from "../../lib/supabase";
+import { needsSave } from "../../lib/pretestDraft";
+import type { PretestSession } from "../../lib/pretestSession";
 
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-
-function draftKey(attempt: CandidatePretest) {
-  return `ypia:pretest-answers:${attempt.choice_id}:${attempt.attempt_no}`;
-}
-
-function restoreDraft(attempt: CandidatePretest): PretestAnswerMap {
-  try {
-    const item = JSON.parse(sessionStorage.getItem(draftKey(attempt)) ?? "null");
-    if (item?.version === attempt.updated_at && item.answers && typeof item.answers === "object") return item.answers;
-  } catch {
-    // Server drafts remain available when browser storage is unavailable.
-  }
-  return attempt.answers ?? {};
-}
 
 export function AdmissionPretestPage() {
   const { programId } = useParams();
@@ -54,120 +42,22 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
   const sharedKey = shared && pretestKeyPattern.test(shared) ? shared : null;
   const [cachedKey, setCachedKey] = useState(() => getPretestReceipt(programId, choiceId));
   const accessKey = sharedKey ?? cachedKey;
-  const [attempt, setAttempt] = useState<CandidatePretest | null>(null);
-  const [answers, setAnswers] = useState<PretestAnswerMap>({});
-  const [index, setIndex] = useState(0);
-  const [started, setStarted] = useState(false);
-  const [ready, setReady] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [reload, setReload] = useState(0);
-  const [loadError, setLoadError] = useState("");
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const questionHeading = useRef<HTMLHeadingElement>(null);
-  const resultHeading = useRef<HTMLHeadingElement>(null);
-  const focusQuestion = useRef(false);
+  const { ready, error: loadError, session, retry } = usePretestSession(programId, choiceId, accessKey, user?.id, isLoading);
+  const acceptedChoice = session?.snapshot().server.choice_id;
 
   useEffect(() => {
-    if (isLoading) return;
-    const controller = new AbortController();
-    setReady(false);
-    setLoadError("");
-    setError("");
-    setAttempt(null);
-    setStarted(false);
-    if (!user?.id && !accessKey) {
-      setReady(true);
-      return;
-    }
-    void supabase.rpc("admission_pretest_candidate", {
-      p_program_id: programId, p_choice_id: choiceId, p_access_key: accessKey,
-      p_action: "view", p_answers: null, p_expected_at: null,
-    }).abortSignal(controller.signal).then(({ data, error }) => {
-      if (controller.signal.aborted) return;
-      if (error) setLoadError("Pre-test belum dapat dimuat. Coba lagi.");
-      else if (data) {
-        const candidate = data as CandidatePretest;
-        const stored = candidate.can_work ? restoreDraft(candidate) : {};
-        setAttempt(candidate);
-        setAnswers(stored);
-        setStarted(candidate.status === "in_progress" || Object.keys(stored).length > 0);
-        setIndex(candidate.questions ? Math.max(0, candidate.questions.findIndex((_, index) => stored[index] === undefined)) : 0);
-      }
-      setReady(true);
-    }, () => {
-      if (controller.signal.aborted) return;
-      setLoadError("Pre-test belum dapat dimuat. Periksa koneksi Anda.");
-      setReady(true);
-    });
-    return () => controller.abort();
-  }, [accessKey, choiceId, isLoading, programId, reload, user?.id]);
-
-  useEffect(() => {
-    if (!attempt || !accessKey) return;
-    const remembered = savePretestReceipt(programId, attempt.choice_id, accessKey);
+    if (!acceptedChoice || !accessKey) return;
+    const remembered = savePretestReceipt(programId, acceptedChoice, accessKey);
     if (sharedKey && remembered) {
       setCachedKey(sharedKey);
       navigate({ pathname: location.pathname, search: location.search }, { replace: true });
     }
-  }, [accessKey, attempt, location.pathname, location.search, navigate, programId, sharedKey]);
-
-  useEffect(() => {
-    if (!attempt || !attempt.can_work) return;
-    try {
-      sessionStorage.setItem(draftKey(attempt), JSON.stringify({ version: attempt.updated_at, answers }));
-    } catch {
-      // The user can save the current draft on the server.
-    }
-  }, [answers, attempt]);
-
-  useEffect(() => {
-    if (focusQuestion.current && started && questionHeading.current) {
-      focusQuestion.current = false;
-      questionHeading.current.focus();
-    }
-  }, [index, started]);
-
-  function go(next: number) {
-    focusQuestion.current = index !== next || !started;
-    setIndex(next);
-    setStarted(true);
-    setError("");
-  }
-
-  async function save(action: "save" | "submit") {
-    if (!attempt || busy) return;
-    setError("");
-    setMessage("");
-    setBusy(true);
-    try {
-      const { data, error } = await supabase.rpc("admission_pretest_candidate", {
-        p_program_id: programId, p_choice_id: attempt.choice_id, p_access_key: accessKey,
-        p_action: action, p_answers: answers, p_expected_at: attempt.updated_at,
-      });
-      if (error) throw error;
-      if (!data) throw new Error("Tautan akses sudah berubah. Buka tautan terbaru atau hubungi panitia.");
-      const candidate = data as CandidatePretest;
-      if (action === "submit" && !pretestWasSubmitted(candidate)) throw new Error("Pengiriman belum terkonfirmasi. Muat ulang untuk memeriksa status jawaban.");
-      setAttempt(candidate);
-      if (action === "submit") {
-        try { sessionStorage.removeItem(draftKey(attempt)); } catch { /* The submitted result is stored on the server. */ }
-        setAnswers({});
-        requestAnimationFrame(() => resultHeading.current?.focus());
-      } else setMessage("Draf tersimpan. Anda dapat melanjutkan dari Cek Status atau tautan pribadi.");
-    } catch (problem) {
-      setError(admissionMutationError(problem));
-    } finally {
-      setBusy(false);
-      setConfirm(false);
-    }
-  }
+  }, [accessKey, acceptedChoice, location.pathname, location.search, navigate, programId, sharedKey]);
 
   if (!ready) return <p className="pretest-sheet" role="status">Memuat pre-test…</p>;
   if (loadError) return <section className="pretest-sheet" role="alert"><h1>Pre-test belum dapat dimuat</h1><p>{loadError}</p>
-    <Button variant="outline" onClick={() => setReload((value) => value + 1)}>Coba lagi</Button></section>;
-  if (!attempt) return (
+    <Button variant="outline" onClick={retry}>Coba lagi</Button></section>;
+  if (!session) return (
     <section className="pretest-sheet">
       <h1>Buka pre-test Anda</h1>
       <p>{accessKey ? "Tautan ini sudah tidak berlaku atau tidak sesuai dengan pendaftaran Anda." : "Gunakan tautan pribadi yang muncul setelah Anda mengirim pendaftaran."}</p>
@@ -178,6 +68,43 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
       </div>
     </section>
   );
+
+  return <PretestWorkspace session={session} programId={programId} accessKey={accessKey} reload={retry} />;
+}
+
+function PretestWorkspace({ session, programId, accessKey, reload }: {
+  session: PretestSession; programId: string; accessKey: string | null; reload: () => void;
+}) {
+  usePretestConnectivity(programId, session);
+  const state = useSyncExternalStore(session.subscribe, session.snapshot);
+  const { server: attempt, work, submitting, phase, online } = state;
+  const busy = submitting || phase === "blocked";
+  const { answers, index, started, conflicts } = work;
+  const [confirm, setConfirm] = useState(false);
+  const questionHeading = useRef<HTMLHeadingElement>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const focusQuestion = useRef(false);
+  const canSubmit = online && !busy && !conflicts.length && (phase === "ready" || phase === "saving");
+
+  useEffect(() => {
+    if (focusQuestion.current && started && questionHeading.current) {
+      focusQuestion.current = false;
+      questionHeading.current.focus();
+    }
+  }, [index, started]);
+
+  useEffect(() => {
+    if (!attempt.can_work) {
+      setConfirm(false);
+      resultHeading.current?.focus();
+    }
+    if (phase === "checking" || phase === "blocked" || conflicts.length) setConfirm(false);
+  }, [attempt.can_work, conflicts.length, phase]);
+
+  function go(next: number) {
+    focusQuestion.current = index !== next || !started;
+    session.go(next);
+  }
 
   const questions = attempt.questions ?? [];
   const questionRange = pretestQuestionRange(questions.length, index);
@@ -200,7 +127,8 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
           {attempt.instructions && <p className="pretest-copy">{attempt.instructions}</p>}
           <p>{attempt.purpose === "selection" ? `Nilai minimum untuk tahap ini ${attempt.passing_score} dari 100. Panitia tetap menetapkan keputusan penerimaan.`
             : "Panitia menggunakan hasil untuk memahami pengetahuan awal dan kebutuhan belajar Anda."}</p>
-          <p>Pilih satu jawaban untuk setiap soal. Simpan draf jika ingin melanjutkan nanti.</p>
+          <p>Pilih satu jawaban per soal. Jawaban dan posisi soal disimpan otomatis. Jika sinyal terputus, Anda bisa tetap mengerjakan.</p>
+          <p>{receipt ? "Simpan tautan pribadi untuk membuka kembali pre-test." : "Masuk dengan akun yang sama untuk melanjutkan."} Jika draf belum tersinkron, gunakan perangkat dan browser yang sama.</p>
           <div className="pretest-actions">
             <Button onClick={() => go(0)}>Mulai pre-test</Button>
             {receipt && <PretestReceiptLink path={receipt} />}
@@ -208,21 +136,18 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
         </section>
       ) : question && (
         <div className="pretest-workspace">
-          <section className="pretest-sheet pretest-task" aria-labelledby="pretest-item-heading" aria-busy={busy}>
+          <section className="pretest-sheet pretest-task" aria-labelledby="pretest-item-heading" aria-busy={submitting}>
             <h2 tabIndex={-1} ref={questionHeading} id="pretest-item-heading">Soal {index + 1} dari {questions.length}</h2>
+            <PretestSaveStatus state={state} session={session} reload={reload} />
             <fieldset disabled={busy}>
-              <PretestQuestion question={question} index={index} answer={answers[index]} onAnswer={(answer) => {
-                setAnswers((current) => ({ ...current, [index]: answer }));
-                setMessage("");
-                setError("");
-              }} />
+              <PretestQuestion question={question} index={index} answer={answers[index]} onAnswer={(answer) => session.answer(index, answer)} />
             </fieldset>
             <div className="pretest-actions pretest-task-navigation">
               <Button variant="outline" disabled={index === 0 || busy} onClick={() => go(index - 1)}>Sebelumnya</Button>
               {index + 1 < questions.length ? <Button disabled={busy} onClick={() => go(index + 1)}>Berikutnya</Button>
                 : firstMissing === index ? <span className="text-sm text-muted-foreground">Pilih jawaban untuk melanjutkan.</span>
                 : firstMissing >= 0 ? <Button disabled={busy} onClick={() => go(firstMissing)}>Lanjut ke soal kosong</Button>
-                : <Button disabled={busy} onClick={() => setConfirm(true)}>Kirim jawaban</Button>}
+                : <Button disabled={!canSubmit} onClick={() => setConfirm(true)}>Kirim jawaban</Button>}
             </div>
           </section>
           <aside className="pretest-sheet pretest-progress" aria-labelledby="pretest-progress-heading">
@@ -238,13 +163,14 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
                   aria-label={`Soal ${number + 1}, ${answers[number] === undefined ? "belum dijawab" : "terjawab"}`}>{number + 1}</button>;
               })}
             </nav>
-            <Button variant="outline" disabled={busy} onClick={() => void save("save")}>{busy ? "Memproses…" : "Simpan draf"}</Button>
-            {firstMissing === -1 && index + 1 < questions.length && <Button disabled={busy} onClick={() => setConfirm(true)}>Kirim jawaban</Button>}
+            <Button variant="outline" disabled={!online || busy || !!conflicts.length || phase === "saving" || phase === "checking"
+              || (phase === "ready" && !needsSave(attempt, work))} onClick={() => void session.flush()}>
+              {phase === "retry" ? "Coba sinkronkan lagi" : "Simpan draf"}
+            </Button>
+            {firstMissing === -1 && !online && <p>Hubungkan internet untuk mengirim jawaban akhir.</p>}
+            {firstMissing === -1 && index + 1 < questions.length && <Button disabled={!canSubmit} onClick={() => setConfirm(true)}>Kirim jawaban</Button>}
             {receipt && <PretestReceiptLink path={receipt} />}
-            {message && <p className="admission-notice" role="status">{message}</p>}
-            {error && <div className="program-error" role="alert">{error}{error.includes("sudah berubah") && (
-              <Button size="sm" variant="outline" onClick={() => setReload((value) => value + 1)}>Muat draf tersimpan</Button>
-            )}</div>}
+            {receipt && <p>Simpan tautan ini untuk melanjutkan jika tab tertutup.</p>}
           </aside>
         </div>
       )}
@@ -253,7 +179,8 @@ function PretestAttemptScreen({ programId, choiceId }: { programId: string; choi
           <p>Semua soal sudah terjawab. Jawaban akan dikunci dan nilainya langsung dihitung.</p>
           <div className="pretest-actions">
             <Button variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Periksa lagi</Button>
-            <Button disabled={busy} onClick={() => void save("submit")}>{busy ? "Mengirim…" : "Kirim pre-test"}</Button>
+            {!online && <p role="status">Hubungkan internet untuk mengirim jawaban.</p>}
+            <Button disabled={!canSubmit} onClick={() => void session.submit().finally(() => setConfirm(false))}>{busy ? "Mengirim…" : "Kirim pre-test"}</Button>
           </div>
         </div>
       </Dialog>}
