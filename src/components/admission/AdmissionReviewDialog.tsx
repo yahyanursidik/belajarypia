@@ -18,13 +18,14 @@ import {
   confirmedAdmissionResult,
   type ApplicationRow,
 } from "../../lib/admissionWorkspace";
-import { normalizeWhatsAppNumber } from "../../lib/contact";
+import { admissionDecisionMessage, admissionWhatsAppNumber } from "../../lib/admissionMessages";
 import { formatWibDateTime, validDateKey } from "../../lib/dateRange";
 import { programSectionPath } from "../../lib/programWorkspace";
 import { supabase } from "../../lib/supabase";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { AdmissionDecisionDialog } from "./AdmissionDecisionDialog";
+import { AdmissionWhatsAppDialog } from "./AdmissionWhatsAppDialog";
 import { AdmissionPretestReview } from "./AdmissionPretestReview";
 import { pretestScore, pretestStatusLabels } from "../../lib/admissionPretest";
 
@@ -67,6 +68,7 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
   const [attachmentError, setAttachmentError] = useState("");
   const [reload, setReload] = useState(0);
   const [decision, setDecision] = useState(false);
+  const [messageOpen, setMessageOpen] = useState(false);
   const [notesDraft, setNotesDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [downloadId, setDownloadId] = useState("");
@@ -80,7 +82,8 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
   const dirtyNotes = notes.trim() !== (row.notes ?? "").trim();
   const notesRequired = status === "revision_requested" || status === "rejected";
   const applicant = row.applicants;
-  const phone = normalizeWhatsAppNumber(applicant.phone);
+  const phone = admissionWhatsAppNumber(applicant.phone);
+  const template = admissionDecisionMessage(row);
   const birthDate = applicant.birth_date && validDateKey(applicant.birth_date)
     ? birthDateFormat.format(new Date(applicant.birth_date))
     : "Belum diisi";
@@ -214,6 +217,19 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
         </div>
       </div>
       {feedback && <p className="admission-notice" role="status">{feedback}</p>}
+      {template && (
+        <section className="admission-message-panel" aria-label="Pemberitahuan keputusan">
+          <div>
+            <strong>Pesan untuk pendaftar</strong>
+            <p>{status === "accepted_next" ? "Saat sesi berikutnya siap, pilih Proses penempatan untuk mengaktifkan penerimaan."
+              : status === "rejected" ? "Pesan menjelaskan bahwa pendaftar akan masuk rombongan belajar pada sesi berikutnya."
+              : "Sampaikan kabar penerimaan dan langkah persiapan belajar."}</p>
+          </div>
+          <Button variant="outline" disabled={refreshing || busy} onClick={() => setMessageOpen(true)}>
+            <MessageCircle size={16} />Tinjau pesan WhatsApp
+          </Button>
+        </section>
+      )}
       {status === "accepted" && (
         <div className="admission-accepted">
           <UserCheck size={20} aria-hidden="true" />
@@ -273,7 +289,7 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
               <p className="program-notice">Hubungi pendaftar untuk menjelaskan isian yang perlu diperbaiki. Lanjutkan tinjauan setelah pendaftar memberi tanggapan.</p>
             )}
             <div className="admission-detail-actions">
-              {phone && <Button size="sm" variant="outline" asChild>
+              {phone && !template && <Button size="sm" variant="outline" asChild>
                 <a href={`https://wa.me/${phone}`} target="_blank" rel="noopener noreferrer"><MessageCircle size={15} />Hubungi via WhatsApp</a>
               </Button>}
               {applicant.email && <Button size="sm" variant="outline" asChild>
@@ -334,7 +350,7 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
               }))}
           </section>
         )}
-        {section === "pretest" && pretest && <AdmissionPretestReview choiceId={row.id} programId={row.program_id}
+        {section === "pretest" && pretest && <AdmissionPretestReview key={status} choiceId={row.id} programId={row.program_id}
           settingsPath={`${programSectionPath(basePath, row.program_id, "pendaftaran")}?bagian=pre-test`} onUpdate={onRefresh} />}
         {section === "notes" && (
           <section className="admission-detail-panel" aria-label="Catatan peninjauan">
@@ -369,10 +385,11 @@ export function AdmissionReviewDialog({ row, basePath, returnTo, refreshing, onR
         {onNext && <Button variant="outline" disabled={busy || dirtyNotes || refreshing} onClick={onNext}>Berikutnya <ArrowRight size={15} /></Button>}
         {status !== "accepted" && (
           <Button disabled={busy || loading || refreshing || !!answerError || !row.programs} onClick={() => setDecision(true)}>
-            {status === "rejected" ? "Buka kembali review" : "Proses pendaftaran"}
+            {status === "rejected" ? "Buka kembali review" : status === "accepted_next" ? "Proses penempatan" : "Proses pendaftaran"}
           </Button>
         )}
       </div>
+      {messageOpen && template && <AdmissionWhatsAppDialog key={template} row={row} template={template} onClose={() => setMessageOpen(false)} />}
       {decision && (
         <AdmissionDecisionDialog row={row} initialNotes={notes} basePath={basePath}
           onClose={() => setDecision(false)}

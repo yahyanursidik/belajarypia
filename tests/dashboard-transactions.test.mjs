@@ -23,6 +23,7 @@ async function fixture(t) {
     "tests/fixtures/participant-sql-schema.sql",
     "tests/fixtures/dashboard-sql-schema.sql",
     "supabase/migrations/202610310015_system_dashboard.sql",
+    "supabase/migrations/202612110003_dashboard_next_session.sql",
   ])
     await db.exec(
       await readFile(new URL("../" + file, import.meta.url), "utf8"),
@@ -76,6 +77,18 @@ async function snapshot(db, program = null, days = 30) {
 }
 test("system dashboard aggregation contracts", async (t) => {
   const db = await fixture(t);
+  await t.test("reserved places are counted separately without opening an active enrollment", async () => {
+    await db.exec("begin");
+    try {
+      await db.query("insert into applicant_program_choices(program_id,review_status) values($1,'accepted_next')", [p1]);
+      const summary = await snapshot(db, p1);
+      assert.equal(summary.admission.accepted_next, 1);
+      assert.equal(summary.admission.accepted, 1);
+      assert.equal(summary.queues.admission, 1);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
   await t.test(
     "distinct active profiles, scoped program choices and active learning denominators remain different",
     async () => {

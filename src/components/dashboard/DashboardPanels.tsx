@@ -93,7 +93,7 @@ export function DashboardAdmission({
     (key) =>
       [
         key,
-        data.admission[key as keyof typeof dashboardAdmissionLabels],
+        data.admission[key as keyof typeof dashboardAdmissionLabels] ?? 0,
       ] as const,
   );
   const total = statuses.reduce((sum, [, value]) => sum + value, 0);

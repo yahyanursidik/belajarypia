@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import Papa from "papaparse";
 import {
   ArrowLeft, ArrowRight, BookOpen, CalendarClock, ClipboardList, Clock3, Download,
-  ExternalLink, FileCog, LayoutDashboard, RefreshCw, Search, SlidersHorizontal, UserCheck, Users, X,
+  ExternalLink, FileCog, FileSpreadsheet, LayoutDashboard, RefreshCw, Search, SlidersHorizontal, UserCheck, Users, X,
 } from "lucide-react";
 import { AdmissionReviewDialog } from "../../components/admission/AdmissionReviewDialog";
 import { PageHeader } from "../../components/admin/PageHeader";
@@ -13,7 +13,7 @@ import { applicantStatusLabels, normalizeGroupSettings } from "../../lib/admissi
 import { loadAdmissionWorkspace } from "../../lib/admissionData";
 import { pretestScore, pretestStatusFilters, pretestStatusLabels } from "../../lib/admissionPretest";
 import {
-  admissionCsvRows, admissionDateRange, admissionGroupBuckets, admissionPage, admissionSelectionFilters, admissionStatusTone, admissionWindowLabels,
+  admissionCsvRows, admissionDateRange, admissionFollowUp, admissionGroupBuckets, admissionPage, admissionSelectionFilters, admissionStatusTone, admissionWindowLabels,
   applicationSelectionStage, applicationStatus, filterApplications, latestProgramForms, programAdmissionPublication,
   summarizeApplications, type ApplicationRow,
 } from "../../lib/admissionWorkspace";
@@ -75,7 +75,7 @@ function AdmissionTable({ rows, detailPath, fromQueue = false }: {
             const selection = applicationSelectionStage(row);
             const pretest = row.admission_pretest_assignments;
             const programName = row.programs?.name ?? "Program tidak tersedia";
-            const action = status === "accepted" || status === "rejected" ? "Lihat hasil" : "Tinjau";
+            const action = status === "accepted" || status === "accepted_next" || status === "rejected" ? "Lihat hasil" : "Tinjau";
             return (
               <tr key={row.id} role="row">
                 <td role="cell" className="admission-table-person">
@@ -91,6 +91,7 @@ function AdmissionTable({ rows, detailPath, fromQueue = false }: {
                     {applicantStatusLabels[status]}
                   </span>
                   {selection && <small>{selection === "approved" ? "Lolos seleksi" : "Menunggu seleksi"}</small>}
+                  {status === "rejected" && pretest && <small>{admissionFollowUp(row)}</small>}
                   {pretest && <small>Pre-test · {pretestStatusLabels[pretest.status]}{pretest.score === null ? "" : ` · ${pretestScore(pretest.score)}`}</small>}
                 </td>
                 <td role="cell" className="admission-table-date">
@@ -124,6 +125,8 @@ export function AdminApplicantListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [notice, setNotice] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(() =>
     params.has("from") || params.has("to") || params.has("order"));
   const controller = useRef<AbortController | null>(null);
@@ -228,16 +231,33 @@ export function AdminApplicantListPage() {
     nextChoice = ordered.slice(ordered.indexOf(choice) + 1).find((row) => inQueue.has(row));
   }
 
-  function exportCsv() {
-    const csv = Papa.unparse(admissionCsvRows(filtered), { escapeFormulae: true });
-    const url = URL.createObjectURL(new Blob(["\uFEFF" + csv], {
-      type: "text/csv;charset=utf-8",
-    }));
+  function download(blob: Blob, format: "csv" | "xlsx") {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `pendaftaran-${wibDateKey(new Date().toISOString())}.csv`;
+    link.download = `pendaftaran-${wibDateKey(new Date().toISOString())}.${format}`;
     link.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportCsv() {
+    const csv = Papa.unparse(admissionCsvRows(filtered), { escapeFormulae: true });
+    download(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }), "csv");
+  }
+
+  async function exportExcel() {
+    if (exporting || loading || error || !filtered.length) return;
+    setExportError("");
+    setExporting(true);
+    try {
+      const { admissionWorkbook, admissionExcelType } = await import("../../lib/admissionExcel");
+      const bytes = admissionWorkbook(filtered);
+      download(new Blob([bytes.slice()], { type: admissionExcelType }), "xlsx");
+    } catch (problem) {
+      setExportError(problem instanceof RangeError ? problem.message : "Berkas Excel belum dapat dibuat. Silakan coba lagi.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   function formCard({ program: row, state, form, latest, path: publicPath }: (typeof forms)[number]) {
@@ -388,7 +408,7 @@ export function AdminApplicantListPage() {
               <p>{stats.people} data pendaftar · {stats.total} pilihan program</p>
             </div>
             <div className="admission-pipeline">
-              {(["submitted", "under_review", "revision_requested", "rejected"] as const).map((value) => (
+              {(["submitted", "under_review", "revision_requested", "rejected", "accepted_next"] as const).map((value) => (
                 <Link key={value} to={reviewHref(value)}>
                   <span className={`admission-dot admission-tone-${admissionStatusTone[value]}`} aria-hidden="true" />
                   <span>{applicantStatusLabels[value]}</span>
@@ -424,13 +444,19 @@ export function AdminApplicantListPage() {
           <div className="program-section-heading admission-queue-heading">
             <div>
               <h2 id="admission-queue-title">Antrean pendaftar</h2>
-              <p>Setiap baris memuat satu pendaftaran ke program.</p>
+              <p>Ekspor mencakup semua pendaftaran yang sesuai dengan filter di seluruh halaman.</p>
             </div>
-            <Button variant="outline" disabled={loading || error || !filtered.length} onClick={exportCsv} aria-label="Ekspor CSV" title="Ekspor CSV">
-              <Download size={16} /> <span className="admission-desktop-action-label">Ekspor CSV</span>
-            </Button>
+            <div className="admission-exports">
+              <Button variant="outline" disabled={loading || error || !filtered.length} onClick={exportCsv} aria-label="Ekspor CSV">
+                <Download size={16} /> CSV
+              </Button>
+              <Button disabled={loading || error || !filtered.length || exporting} onClick={() => void exportExcel()}>
+                <FileSpreadsheet size={16} /> {exporting ? "Menyiapkan…" : "Ekspor Excel"}
+              </Button>
+            </div>
           </div>
-          <div className="admission-queue-filters">
+          {exportError && <p className="program-error" role="alert">{exportError}</p>}
+          <div className="admission-queue-filters admission-review-filters">
             <label className="admission-query-field">
               Cari pendaftar
               <span className="admission-search">
@@ -480,6 +506,7 @@ export function AdminApplicantListPage() {
             </div>
           </div>
           {dates.error && <p id="admission-date-error" className="program-error" role="alert">{dates.error}</p>}
+          {status === "next_group" && <p className="program-notice">Daftar tindak lanjut ini mencakup peserta yang diterima untuk sesi berikutnya dan pendaftar dengan pre-test yang ditolak untuk sesi ini. Penempatan rombongan belajar dilakukan oleh panitia.</p>}
           <div className="admission-results admission-queue-results">
             <span role="status">
               {dates.error ? "Perbaiki rentang tanggal" : filtered.length

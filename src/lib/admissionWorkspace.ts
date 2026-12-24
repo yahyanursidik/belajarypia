@@ -123,6 +123,7 @@ export const admissionStatusTone: Record<ApplicantStatus, string> = {
   under_review: "violet",
   revision_requested: "amber",
   accepted: "emerald",
+  accepted_next: "blue",
   rejected: "rose",
 };
 export const admissionWindowLabels = {
@@ -144,7 +145,16 @@ export const applicationSelectionStage = (row: ApplicationRow) =>
 export const admissionSelectionFilters = {
   selection_pending: "Menunggu seleksi",
   selection_approved: "Lolos seleksi",
+  with_pretest: "Semua dengan pre-test",
+  next_group: "Rombel sesi berikutnya",
 } as const;
+
+export function admissionFollowUp(row: ApplicationRow) {
+  const status = applicationStatus(row);
+  if (status === "accepted_next") return "Siapkan penempatan sesi berikutnya";
+  if (status === "rejected" && row.admission_pretest_assignments) return "Masukkan ke rombel sesi berikutnya";
+  return null;
+}
 
 function matchesAdmissionStatus(row: ApplicationRow, status: string) {
   switch (status) {
@@ -152,6 +162,8 @@ function matchesAdmissionStatus(row: ApplicationRow, status: string) {
     case "pending": return pendingAdmission(applicationStatus(row));
     case "selection_pending": return applicationSelectionStage(row) === "pending";
     case "selection_approved": return applicationSelectionStage(row) === "approved";
+    case "with_pretest": return !!row.admission_pretest_assignments;
+    case "next_group": return !!admissionFollowUp(row);
     case "pretest_pending": return row.admission_pretest_assignments?.status === "pending" || row.admission_pretest_assignments?.status === "in_progress";
     case "pretest_submitted": return row.admission_pretest_assignments?.score != null;
     case "pretest_below_minimum": return row.admission_pretest_assignments?.status === "below_minimum";
@@ -229,6 +241,7 @@ export function summarizeApplications(rows: ApplicationRow[]) {
     ).length,
     accepted: rows.filter((row) => applicationStatus(row) === "accepted")
       .length,
+    accepted_next: rows.filter((row) => applicationStatus(row) === "accepted_next").length,
     rejected: rows.filter((row) => applicationStatus(row) === "rejected")
       .length,
   };

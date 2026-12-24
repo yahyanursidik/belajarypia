@@ -120,6 +120,7 @@ test("per-program decisions override aggregate applicant state and counts distin
     under_review: 0,
     revision_requested: 0,
     accepted: 1,
+    accepted_next: 0,
     rejected: 0,
   });
   assert.equal(

@@ -6,6 +6,7 @@ export type ApplicantStatus =
   | "under_review"
   | "revision_requested"
   | "accepted"
+  | "accepted_next"
   | "rejected";
 
 export type RegistrationFieldType =
@@ -104,6 +105,7 @@ export const applicantStatusLabels: Record<ApplicantStatus, string> = {
   under_review: "Sedang ditinjau",
   revision_requested: "Perlu revisi",
   accepted: "Diterima",
+  accepted_next: "Diterima untuk sesi berikutnya",
   rejected: "Ditolak",
 };
 
